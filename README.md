@@ -1,5 +1,11 @@
 # 抖音直播间实时互动系统
 
+[项目仓库 douyin-interact-test](https://github.com/chenlee86/douyin-interact-test) · [Windows 使用说明](使用说明.md)
+
+当前版本支持 Gemini 实时转写、Qwen 本地识别、双房间监控、点名回复和语音转达。首次运行建议使用 `zhibo preview`。正式模式可公开发言，启用自动赠礼后可消耗钻石。密钥、登录资料和模型权重需在本机配置。
+
+## 早期版本说明
+
 **火山 ASR（语音识别）+ DeepSeek LLM（智能决策）+ 6 种消费者角色轮换 + 自动弹幕**
 
 ```

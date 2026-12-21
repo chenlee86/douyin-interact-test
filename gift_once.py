@@ -59,6 +59,11 @@ async def attempt(chat, send, gift, lock):
         return "存在数量选项，停止"
     if not send:
         return "只检查，未发送"
+    # 本机已启用每日共享限额。旧的手动开关不能绕过预览或单价上限。
+    import os
+    from auto_gifts import budget
+    if os.getenv("DRY_RUN","true")!="false" or gift!=GIFTS["badge"]:
+        return "预览中或不符合单次 1 钻上限"
     results=[]
     async def observe(response):
         path = urlsplit(response.url).path
@@ -77,6 +82,8 @@ async def attempt(chat, send, gift, lock):
     lock.parent.mkdir(exist_ok=True)
     with lock.open("x") as f:
         f.write("attempted")
+    if not budget("41936537131", "badge", reserve=True):
+        return "已达当日上限"
     await button.click(timeout=2500)
     print("已单击一次，不重试",flush=True)
     alerts=set()

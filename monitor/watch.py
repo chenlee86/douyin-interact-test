@@ -13,7 +13,7 @@ label = {"41936537131":"qi qi","68518845364":"期期"}.get(room_id,room_id)
 room = "https://live.douyin.com/"+room_id
 channels = ("Bark", "Telegram")
 
-def notify(channel, title, body):
+def notify(channel, title, body, room=room):
     try:
         if channel == "Bark":
             r = httpx.post("https://api.day.app/push", json={

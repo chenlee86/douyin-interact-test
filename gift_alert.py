@@ -1,4 +1,4 @@
-"""直播语音口令仅提醒。无礼物操作、付款或回调接口。"""
+"""严格解析礼物口令，通知与实际赠送分离。"""
 import os
 import re
 import time
@@ -8,24 +8,27 @@ from pathlib import Path
 import httpx
 from dotenv import dotenv_values
 
-GIFTS = {"badge": ("粉丝团灯牌", 1), "call": ("为你打call", 9)}
-MODES = {"local": "本地单模型", "online": "在线单模型", "dual": "双模型一致"}
+GIFTS = {"heart": ("小心心", 1), "badge": ("粉丝团灯牌", 1), "call": ("为你打call", 9)}
+MODES = {"gemini": "Gemini 实时转写", "local": "本地单模型", "online": "在线单模型", "dual": "双模型一致"}
 _next_alert = {}
 
 
 def match(text):
     text = unicodedata.normalize("NFKC", text or "").lower()
     text = re.sub(r"[\s.,!。·、]+", "", text)
+    if re.fullmatch(r"(?:hi|嗨)(?:spica|斯皮卡|斯派卡|斯派克)送我一?个礼物小心心", text):
+        return "heart"
     if re.fullmatch(r"(?:spica|斯派克)(?:点|送)(?:一?个)?(?:粉丝团)?灯牌", text):
         return "badge"
     if re.fullmatch(r"(?:spica|斯派克)(?:为我|给我)打(?:一?个)?(?:call|扣)", text):
         return "call"
 
 
-async def notify(room, key, mode, *, live):
+async def notify(room, key, mode, *, live, outcome=None):
     name, price = GIFTS[key]
+    status = outcome or "仅提醒，未送礼、未扣钻。"
     body = (f"语音口令提醒 · {MODES[mode]}\n房间 {room}\n"
-            f"{name} × 1（参考价 {price} 钻）\n仅提醒，未送礼、未扣钻。")
+            f"{name} × 1（参考价 {price} 钻）\n{status}")
     print(body)
     if not live or os.getenv("DRY_RUN", "true").lower() != "false":
         return

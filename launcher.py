@@ -17,7 +17,14 @@ def check():
     from dotenv import dotenv_values
     if not Path(".env").exists(): raise RuntimeError("缺少 .env")
     cfg = dotenv_values(".env")
-    keys = ["LLM_MODEL","LLM_BASE_URL","LLM_API_KEY","LLM_PROVIDER","DRY_RUN","ASR_BACKEND"]
+    keys = ["LLM_MODEL","LLM_PROVIDER","DRY_RUN","ASR_BACKEND"]
+    if cfg.get("LLM_PROVIDER") == "gemini_free":
+        from gemini_free import GeminiFreeProvider, ledger, today
+        provider = GeminiFreeProvider(cfg["LLM_MODEL"])
+        used, blocked = ledger(today(), "status", provider.limit)
+        print(f"Gemini 当日已使用 {used}/{provider.limit}，已停用 {bool(blocked or used>=provider.limit)}")
+    elif cfg.get("LLM_PROVIDER") == "openai":
+        keys.extend(["LLM_BASE_URL","LLM_API_KEY"])
     if douyin_interact.LOCAL:
         print("识别设备",local_asr.gpu().model.device)
     else:
@@ -30,10 +37,16 @@ def start():
     os.environ["DRY_RUN"]="true"
     if sys.argv[1] == "quick":
         os.environ["ASR_BACKEND"] = "cuda"
-        os.environ.setdefault("ZHIBO_ASR","online")
+        os.environ.setdefault("ZHIBO_ASR","gemini")
     import douyin_interact as app
+    if any(os.getenv(k)=="true" for k in ("AUTO_BADGE","AUTO_HEART")):
+        print("正式模式按配置自动送灯牌和指定口令小心心，每次 1 钻，每天合计上限 10 钻。preview 禁止赠送。")
     quick = sys.argv[1]=="quick"
-    arg = sys.argv[2].strip() if quick else input("回车轮询两间并自动回复，1 或 2 单选，preview 仅预览：").strip()
+    arg = sys.argv[2].strip() if quick else input("回车轮询两间、自动回复并按配置点灯牌，1 或 2 单选，preview 仅预览：").strip()
+    silent = arg.lower() == "watch"
+    if silent:
+        arg = ""
+    app.SHOW_ON_START = not silent
     app.AUTO_REPLY_ROOMS = frozenset()
     quick = arg.lower() != "preview"
     if not quick:
@@ -43,7 +56,8 @@ def start():
         if quick:
             app.AUTO_REPLY_ROOMS = frozenset(app.ROOMS)
             os.environ["DRY_RUN"]="false"
-        print("单窗口轮询两个房间，识别正在直播的一间。Ctrl+C 停止。")
+        print("后台检查两个房间，确认开播后才打开互动窗口。Ctrl+C 停止。" if silent
+              else "打开浏览器检查两个房间，之后转入后台监控。Ctrl+C 停止。")
         sys.argv=[sys.argv[0],"--both"]
         app.main()
         return
@@ -53,7 +67,7 @@ def start():
     if quick and match[1] in app.ROOMS:
         app.AUTO_REPLY_ROOMS = frozenset([match[1]])
         os.environ["DRY_RUN"]="false"
-        print("公开自动回复已开启，限本房间点名 SPICA，包含固定回复和 LLM 回复。Ctrl+C 停止。")
+        print("公开自动回复已开启，限本房间点名 SPICA，进房问候和 LLM 回复。Ctrl+C 停止。")
     else:
         print("仅预览，不发送。按 Ctrl+C 停止。")
     sys.argv=[sys.argv[0],match[1]]

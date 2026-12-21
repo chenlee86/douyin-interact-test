@@ -245,37 +245,66 @@ def normalize_call(text):
     import unicodedata
     return unicodedata.normalize("NFKC", text).lower().translate(str.maketrans("嗎還歡來","吗还欢来"))
 
-WAKE_NAME = r"(?:斯派克|(?<![a-z0-9_])" + r"[\s.·,，]*".join("spica") + r"(?![a-z0-9_]))"
+WAKE_NAME = (r"(?:[斯思司丝史施][\s·,，]*(?:[皮批匹比碧必派拍培贝][\s·,，]*[卡咖喀克加]|派克)"
+             r"|(?<![a-z0-9_])(?:hi[\s,，!！]*)?(?:" + r"[\s.·,，]*".join("spica") + r"|spika|spike)(?![a-z0-9_]))")
+
 
 def wake_candidate(text):
-    text = normalize_call(text)
-    if re.search(WAKE_NAME,text):
-        return "exact"
-    if re.search(r"斯皮卡|斯派卡|史派克|思派克|斯比卡|(?<![a-z])spike(?![a-z])",text):
-        return "possible"
-    return None
+    return "exact" if re.search(WAKE_NAME, normalize_call(text)) else None
+
 
 def wake_prompt(text):
     import unicodedata
-    return re.sub(WAKE_NAME, "SPICA", unicodedata.normalize("NFKC",text), flags=re.I)
+    return re.sub(WAKE_NAME, "SPICA", unicodedata.normalize("NFKC", text), flags=re.I)
+
 
 def mentions_wake_word(text):
-    text = normalize_call(text)
-    if not re.search(WAKE_NAME, text):
-        return False
-    return len(re.findall(r"[一-鿿]", re.sub(WAKE_NAME, "", text))) >= 2
+    return bool(wake_candidate(text))
 
-def wake_reply(text):
-    text = normalize_call(text)
-    name = WAKE_NAME
-    gap = r"[\s,，。！!、]*"
-    if re.search(r"欢迎(?:来到直播间|回来|一下)?"+gap+name, text):
-        return "来啦，谢谢欢迎～"
-    if re.search(name+gap+r"(?:你)?(?:还)?(?:在不在|在吗)", text):
-        return "在呢～"
-    if re.search(name+gap+r"你好|你好"+gap+name, text):
-        return "你好呀～"
-    return ""
+
+GREETING = "HI,我是SPICA，可以使用HI SPICA+内容和我聊天"
+
+
+async def announce(room_id, chat):
+    from pathlib import Path
+    from monitor.watch import channels, notify
+    if room_id not in AUTO_REPLY_ROOMS or os.getenv("DRY_RUN","true").lower() != "false":
+        return
+    url = "https://live.douyin.com/" + room_id
+    if chat.page.url.split("?")[0].rstrip("/") != url:
+        return
+    folder = Path(__file__).parent / "logs"
+    folder.mkdir(exist_ok=True)
+    def claim(action):
+        path = folder / f"entry-{room_id}-{action}.flag"
+        try:
+            path.touch(exist_ok=False)
+            return True
+        except FileExistsError:
+            return False
+    async def push(channel):
+        if claim(channel):
+            ok = await asyncio.to_thread(notify, channel, "本机检测到开播", f"已进入直播间 {room_id}", url)
+            if not ok:
+                print(channel, "通知失败")
+    async def greet():
+        if chat.send_confirmed and claim("greeting"):
+            ok = await chat.send_message(GREETING)
+            print("欢迎语已提交" if ok else "欢迎语未提交，本场不重复尝试")
+        if chat.send_confirmed and os.getenv("AUTO_BADGE","false")=="true" and claim("badge"):
+            from auto_gifts import attempt
+            print(f"[{room_id}] 粉丝团灯牌",await attempt(chat,room_id,"badge"),flush=True)
+    results = await asyncio.gather(greet(), *(push(c) for c in channels), return_exceptions=True)
+    for result in results:
+        if isinstance(result, Exception):
+            print("进房操作异常",type(result).__name__)
+
+
+def clear_entry(room_id):
+    from pathlib import Path
+    for action in ("greeting","badge","Bark","Telegram"):
+        (Path(__file__).parent / "logs" / f"entry-{room_id}-{action}.flag").unlink(missing_ok=True)
+
 
 MAX_RETRIES = 11  # 首次尝试 + 最多 10 次重连后退出
 
@@ -369,15 +398,55 @@ async def run(room_id: str):
 ROOMS = ("41936537131", "68518845364")
 
 
-async def run_both():
+import verification
+import voice_notify
+from standby import Standby
+
+SHOW_ON_START = False
+
+
+async def run_both(targets=ROOMS):
     """一次只打开一个房间，音频中断后恢复检查。"""
     chat = DouyinChat(headless=False)
+    offline = dict.fromkeys(targets, 0)
     engines = {}
+    standby = Standby() if len(targets)>1 else None
+    first_round = SHOW_ON_START
+    def mark_status(room_id, ended):
+        offline[room_id] = offline[room_id]+1 if ended else 0
+        if offline[room_id] >= 2 and room_id in AUTO_REPLY_ROOMS and os.getenv("DRY_RUN","true")=="false":
+            clear_entry(room_id)
     try:
-        await chat.start()
-        while not chat.page.is_closed():
-            for room_id in reversed(ROOMS):
+        while True:
+            delay_next = 120
+            for room_id in reversed(targets):
                 chat.send_confirmed = False
+                if chat.page:
+                    await verification.wait_for_user(chat.page)
+                    if chat.page.is_closed():
+                        return
+                if standby and not first_round:
+                    try:
+                        state = await standby.check(room_id)
+                    except Exception as error:
+                        print("后台检查异常",type(error).__name__,flush=True)
+                        state = "unknown"
+                    if state == "verify":
+                        delay_next = 900
+                        print("公开页要求验证，暂停后台检查 15 分钟，不弹窗。",flush=True)
+                        break
+                    if state != "live":
+                        mark_status(room_id,state=="offline")
+                        print(f"[{room_id}] 后台检查", "未开播" if state=="offline" else "状态未知", flush=True)
+                        continue
+                if not chat.page:
+                    await chat.start()
+                    await chat.page.bring_to_front()
+                if chat.page.is_closed():
+                    return
+                await verification.wait_for_user(chat.page)
+                if chat.page.is_closed():
+                    return
                 chat.audio_url = None
                 chat._ready = False
                 chat.room_path = "/" + room_id
@@ -388,11 +457,12 @@ async def run_both():
                     status = None
                     for delay in (3, 5):
                         await asyncio.sleep(delay)
+                        await verification.wait_for_user(chat.page)
+                        if chat.page.is_closed():
+                            return
                         if chat.page.url.split("?")[0].rstrip("/") != url:
                             break
                         body = await chat.page.locator("body").inner_text(timeout=4000)
-                        if any(word in body for word in ("安全验证", "验证后继续", "请完成验证")):
-                            break
                         if any(word in body for word in ("直播已结束", "暂未开播", "已下播")):
                             status = "4"
                             break
@@ -404,12 +474,18 @@ async def run_both():
                         if chat.audio_url and await chat.page.evaluate("Array.from(document.querySelectorAll('video')).some(v=>!v.paused && v.readyState>=2)"):
                             status = "2"
                             break
+                    mark_status(room_id,status=="4")
                     if status != "2":
                         print(f"[{room_id}] 暂未开播" if status=="4" else f"[{room_id}] 未确认开播")
                         continue
                     chat.send_confirmed = (room_id in AUTO_REPLY_ROOMS and any(
                         c["name"]=="sessionid" for c in await chat._context.cookies(url)))
                     print(f"[{room_id}] 正在直播", "SPICA 点名自动回复" if chat.send_confirmed else "仅预览")
+                    if await verification.required(chat.page):
+                        continue
+                    await announce(room_id, chat)
+                    if await verification.required(chat.page):
+                        continue
                     if room_id not in engines and LLM_AVAILABLE:
                         engines[room_id] = create_engine_from_env()
                     if not chat.audio_url:
@@ -417,8 +493,8 @@ async def run_both():
                     task = asyncio.create_task(_run_once(room_id,chat,engines.get(room_id)))
                     try:
                         while not task.done():
-                            done,_ = await asyncio.wait({task},timeout=10)
-                            if done:
+                            done,_ = await asyncio.wait({task},timeout=2)
+                            if done or await verification.required(chat.page):
                                 break
                             body = await chat.page.locator("body").inner_text(timeout=4000)
                             if chat.page.url.split("?")[0].rstrip("/") != url or "直播已结束" in body or "已下播" in body:
@@ -434,10 +510,17 @@ async def run_both():
                     print(f"[{room_id}] {type(error).__name__}，继续检查另一房间")
                 finally:
                     chat.send_confirmed = False
-            print("本轮结束，15 秒后重新检查")
-            await asyncio.sleep(15)
+            if chat.page:
+                await verification.wait_for_user(chat.page)
+                if chat.page.is_closed():
+                    return
+            first_round = False
+            print(f"本轮结束，{delay_next} 秒后重新检查", flush=True)
+            await asyncio.sleep(delay_next)
     finally:
         await chat.close()
+        if standby:
+            await standby.close()
 
 
 async def _run_once(room_id: str, chat, llm_engine=None):
@@ -450,6 +533,8 @@ async def _run_once(room_id: str, chat, llm_engine=None):
     if not info:
         info = await asyncio.to_thread(get_stream, room_id)
     if not info and chat and not chat.page.is_closed():
+        if await verification.required(chat.page):
+            return
         await chat.page.reload(wait_until="domcontentloaded")
         await asyncio.sleep(5)
         if chat.audio_url:
@@ -463,14 +548,18 @@ async def _run_once(room_id: str, chat, llm_engine=None):
 
     async def handle(txt):
         nonlocal last_send_time
+        if voice_notify.is_request(txt):
+            live = (room_id in ROOMS and room_id in AUTO_REPLY_ROOMS
+                    and getattr(chat,"send_confirmed",False)
+                    and chat.page.url.split("?")[0].rstrip("/")=="https://live.douyin.com/"+room_id
+                    and not await verification.required(chat.page))
+            await voice_notify.forward(room_id, txt, live=live)
+            return
         # ── LLM 决策 / 关键词兜底 ──
         reply = None
         source = ""
 
-        reply = wake_reply(txt)
-        if reply:
-            source = "SPICA 点名"
-        elif not mentions_wake_word(txt):
+        if not mentions_wake_word(txt):
             return
         elif llm_engine and llm_engine.is_available:
             now = time.monotonic()
@@ -507,13 +596,12 @@ async def _run_once(room_id: str, chat, llm_engine=None):
             if not chat or not getattr(chat,"send_confirmed",False) or room_id not in AUTO_REPLY_ROOMS or source not in {"SPICA 点名", "LLM"} or os.getenv("DRY_RUN","true").lower() != "false":
                 print(f"[{room_id}][仅预览] {reply}")
             elif now - getattr(chat, "last_sent", 0) >= SEND_COOLDOWN:
-                chat.last_sent = now
-                print(f"\n  🎯 [{source}] → {reply}")
+                print(f"[生成候选，待提交] {reply}")
                 try:
                     if not await chat.send_message(reply):
-                        print("未发送，检查登录或弹幕输入框")
+                        print("本次未提交，不自动重发")
                     else:
-                        print(f"[已按回车提交] {source}，平台是否展示以直播间为准")
+                        chat.last_sent = time.time()
                 except Exception as e:
                     print(f"  ⚠️ 弹幕发送异常: {e}")
             else:
@@ -526,9 +614,13 @@ async def _run_once(room_id: str, chat, llm_engine=None):
 
         async def on_gift(key, mode):
             if room_id in ROOMS:
-                await notify(room_id, key, mode, live=(
-                    room_id in AUTO_REPLY_ROOMS and getattr(chat, "send_confirmed", False)
-                ))
+                live = (room_id in AUTO_REPLY_ROOMS and getattr(chat,"send_confirmed",False)
+                        and os.getenv("DRY_RUN","true")=="false")
+                result = None
+                if live and key == "heart" and os.getenv("AUTO_HEART","false")=="true":
+                    from auto_gifts import attempt
+                    result = await attempt(chat,room_id,"heart")
+                await notify(room_id, key, mode, live=live, outcome=result)
 
         return await local_asr.stream(ffmpeg_audio(info["url"]), handle, wake_candidate,
                                       label=f"[{room_id}]", on_gift=on_gift)
@@ -592,7 +684,12 @@ async def _run_once(room_id: str, chat, llm_engine=None):
                     txt = utts[-1].get("text", "") if utts else ""
                 if txt and txt != last_text:
                     last_text = txt
-                    print(f"\r  🎤 {txt}", end="", flush=True)
+                    if voice_notify.is_request(txt):
+                        if not any(u.get("definite") and u.get("text")==txt for u in r.get("result",{}).get("utterances",[])):
+                            last_text = ""
+                            continue
+                    else:
+                        print(f"\r  🎤 {txt}", end="", flush=True)
 
                     await handle(txt)
         except websockets.ConnectionClosed:
@@ -660,7 +757,7 @@ def main():
     if LOCAL:
         import local_asr
         local_asr.prepare()
-    asyncio.run(run_both() if room_id is None else run(room_id))
+    asyncio.run(run_both() if room_id is None else run_both((room_id,)) if room_id in ROOMS else run(room_id))
 
 
 if __name__ == "__main__":

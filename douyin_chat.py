@@ -30,6 +30,7 @@ if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 from playwright.async_api import async_playwright
+import verification
 
 logger = logging.getLogger("douyin_chat")
 
@@ -116,17 +117,8 @@ class DouyinChat:
         self._context = await self._playwright.chromium.launch_persistent_context(
             user_data_dir=self.user_data_dir,
             headless=self.headless,
-            args=[
-                "--disable-blink-features=AutomationControlled",
-                "--no-sandbox",
-                "--disable-gpu",
-            ],
-            viewport={"width": 1280, "height": 720},
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/125.0.0.0 Safari/537.36"
-            ),
+            # Use native window dimensions and the installed browser's own user agent.
+            no_viewport=True,
         )
 
         # persistent context 自带初始页面
@@ -170,6 +162,7 @@ class DouyinChat:
                 pass
             await asyncio.sleep(2)
 
+            await verification.wait_for_user(self._page)
             for _ in range(3):
                 try:
                     cookies = await self._context.cookies()
@@ -197,6 +190,7 @@ class DouyinChat:
 
         for i in range(180):  # 最多等 3 分钟
             await asyncio.sleep(1)
+            await verification.wait_for_user(self._page)
             try:
                 cookies = await self._context.cookies()
                 if any(c["name"] == "sessionid" for c in cookies):
@@ -239,6 +233,7 @@ class DouyinChat:
         # 等待页面渲染（直播流、弹幕组件等）
         await asyncio.sleep(5)
 
+        await verification.wait_for_user(self._page)
         # 尝试多种选择器定位输入框
         for _ in range(5):
             for sel in _INPUT_SELECTORS:
@@ -262,76 +257,83 @@ class DouyinChat:
         self._ready = False
         return False
 
+    def chat_status(self, message):
+        self.last_chat_status = message
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{self.room_path}] {message}"
+        print(line, flush=True)
+        try:
+            folder = Path(__file__).parent / "logs"
+            folder.mkdir(exist_ok=True)
+            with (folder/"chat-status.log").open("a",encoding="utf8") as f:
+                print(line,file=f)
+        except OSError:
+            pass
+
+    async def chat_editor(self):
+        # Search the actual room controls together, never the global search box.
+        fields = self._page.locator(_CHAT_FIELDS)
+        for _ in range(20):
+            for item in await fields.element_handles():
+                if await item.is_visible() and await item.is_editable():
+                    return item
+            await asyncio.sleep(.2)
+        return None
+
     async def send_message(self, text: str) -> bool:
+        """One attempt only. Return whether Enter was pressed, not audience delivery."""
         if os.getenv("DRY_RUN","true").lower() != "false" or not getattr(self,"send_confirmed",False):
             print("仅预览",text)
             return False
-        """发送弹幕消息
-
-        自动重试查找输入框，支持 input/textarea 和 contenteditable div。
-        """
-        if not self._page:
-            logger.error("❌ 浏览器未启动")
+        page = self._page
+        if not page or not getattr(self,"room_path",None):
             return False
 
-        from urllib.parse import urlsplit
-        def in_room():
-            url = urlsplit(self._page.url)
-            return url.hostname == "live.douyin.com" and url.path.rstrip("/") == self.room_path.rstrip("/")
-        if not in_room():
-            return False
-        # 查找输入框
-        input_elem = None
-        for sel in _INPUT_SELECTORS:
-            try:
-                elem = await self._page.wait_for_selector(sel, state="attached",
-                                                           timeout=2000)
-                if elem and await elem.is_visible() and await elem.evaluate("el => el.isContentEditable || el.matches('textarea,input')"):
-                    input_elem = elem
-                    logger.info(f"找到输入框: {sel}")
-                    break
-            except Exception:
-                continue
+        async def ready():
+            return (not page.is_closed() and self.send_confirmed and
+                    os.getenv("DRY_RUN","true").lower()=="false" and
+                    page.url.split("?")[0].rstrip("/")=="https://live.douyin.com"+self.room_path.rstrip("/")
+                    and not await verification.required(page))
 
-        if not input_elem:
-            await self._page.screenshot(path="screenshots/debug_no_input.png")
-            logger.error("❌ 找不到输入框，截图已保存: screenshots/debug_no_input.png")
+        def stop(msg):
+            self.chat_status("未提交："+msg)
             return False
 
+        pressed = False
         try:
-            if not in_room() or await input_elem.evaluate("el => (el.value || el.innerText || '').trim().length > 0"):
-                return False
-            # 聚焦并清空
-            await input_elem.click()
-            await asyncio.sleep(0.3)
-
-            tag = await input_elem.evaluate("el => el.tagName.toLowerCase()")
-            if tag in ("input", "textarea"):
-                await input_elem.fill("")
-                await asyncio.sleep(0.2)
-                await input_elem.fill(text)
-            else:
-                # contenteditable div
-                await input_elem.evaluate("el => el.textContent = ''")
-                await asyncio.sleep(0.2)
-                await input_elem.type(text, delay=30)
-
-            await asyncio.sleep(0.5)
-
-            # Enter 发送
-            if not in_room() or not await input_elem.evaluate("el => el === document.activeElement"):
-                return False
-            await input_elem.press("Enter")
-            logger.info(f"✅ 已发送: {text}")
-            await asyncio.sleep(0.5)
-
-            # 发送成功后截图留证
-            await self._save_screenshot(text)
+            if not await ready():
+                return stop("房间已变更、验证或未获发送权限")
+            elem = await self.chat_editor()
+            if not elem:
+                body = await page.locator("body").inner_text(timeout=2000)
+                return stop("需要登录" if "需先登录" in body else "聊天框不可用，请检查聊天区是否收起或禁言")
+            if await editor_value(elem):
+                return stop("聊天框有草稿，已保留")
+            if not await ready():
+                return stop("房间或验证状态变化")
+            await elem.click(timeout=2500)
+            if await editor_value(elem) or not await elem.evaluate("el=>el===document.activeElement"):
+                return stop("输入框已有内容或没有焦点")
+            await page.keyboard.insert_text(text)
+            await asyncio.sleep(.3)
+            if await editor_value(elem)!=clean_editor_text(text):
+                return stop("输入内容不完整或已改变，不按回车")
+            before = await echo_count(page,text)
+            if not await ready() or not await elem.evaluate("el=>el===document.activeElement") or await editor_value(elem)!=clean_editor_text(text):
+                return stop("焦点、草稿或页面状态发生变化")
+            await page.keyboard.press("Enter")
+            pressed = True
+            self.chat_status("已按回车，等待聊天区回显")
+            for _ in range(12):
+                await asyncio.sleep(.25)
+                if await echo_count(page,text)>before:
+                    self.chat_status("本机聊天区已出现相同消息")
+                    return True
+            pending = await editor_value(elem)
+            self.chat_status("回车后文字仍在输入框，未确认发送，不重试" if pending else "输入框已清空，未观察到回显，不重试")
             return True
-
-        except Exception as e:
-            logger.error(f"❌ 发送失败: {e}")
-            return False
+        except Exception as exc:
+            self.chat_status(("提交后检查异常 " if pressed else "发送流程异常 ")+type(exc).__name__+"，不重试")
+            return pressed
 
     async def _save_screenshot(self, text: str):
         """发送成功后截图，保存到 screenshots/ 目录"""
@@ -375,18 +377,31 @@ class DouyinChat:
 # ── 输入框选择器列表（按优先级排序） ──────────────
 
 _INPUT_SELECTORS = [
-    "input[placeholder*='说点什么']",
-    "textarea[placeholder*='说点什么']",
-    "[placeholder*='说点什么']",
-    "[class*='chat-input'] input",
-    "[class*='chat-input'] [contenteditable='true']",
-    "[class*='webcast-input'] input",
-    "[class*='webcast-input'] [contenteditable='true']",
-    "[class*='chat_input']",
-    "[class*='ChatInput']",
-    "[class*='input-area']",
-    "div[contenteditable='true']",
+    '#chatroom [data-slate-editor="true"][contenteditable="true"]',
+    '#chatroom [contenteditable="true"]',
+    '#chatroom textarea',
+    '#chatroom input[type="text"]',
+    '[class*="chat-input"] [contenteditable="true"]',
+    '[class*="webcast-input"] [contenteditable="true"]',
+    'textarea[placeholder*="说点什么"]',
+    'input[placeholder*="说点什么"]',
 ]
+_CHAT_FIELDS = ", ".join(_INPUT_SELECTORS)
+
+
+def clean_editor_text(text):
+    return text.replace("\u200b","").replace("\ufeff","").strip()
+
+
+async def editor_value(elem):
+    return clean_editor_text(await elem.evaluate("el=>el.value ?? el.innerText ?? ''"))
+
+
+async def echo_count(page,text):
+    return await page.evaluate("""msg=>{
+        const area = document.querySelector('#chatroom .webcast-chatroom___list, #chatroom .webcast-chatroom');
+        return area ? area.innerText.split(msg).length - 1 : 0;
+    }""",text)
 
 
 # ── 独立测试入口 ──────────────────────────────────

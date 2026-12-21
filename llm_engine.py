@@ -243,7 +243,10 @@ class OllamaProvider(BaseProvider):
 
 # ── Provider 工厂 ───────────────────────────────────
 
+from gemini_free import GeminiFreeProvider
+
 PROVIDER_REGISTRY = {
+    "gemini_free": GeminiFreeProvider,
     "openai": OpenAIProvider,
     "ollama": OllamaProvider,
 }
@@ -453,12 +456,16 @@ def create_engine_from_env() -> LLMReplyGenerator:
     """从环境变量创建 LLM 引擎
     
     环境变量:
-        LLM_PROVIDER    - provider 类型 (openai / ollama，默认 ollama)
+        LLM_PROVIDER    - provider 类型 (gemini_free / openai / ollama，默认 ollama)
         LLM_MODEL       - 模型名 (默认 deepseek-r1:7b)
         LLM_API_KEY     - API 密钥 (openai 模式需要)
         LLM_BASE_URL    - API 地址
         OLLAMA_URL      - Ollama 地址 (默认 http://localhost:11434)
     """
+    from dotenv import dotenv_values
+    cfg = dotenv_values(Path(__file__).parent / ".env")
+    if cfg.get("LLM_PROVIDER") == "gemini_free":
+        return LLMReplyGenerator(provider="gemini_free", model=cfg.get("LLM_MODEL", ""))
     provider = os.getenv("LLM_PROVIDER", "ollama").lower()
     model = os.getenv("LLM_MODEL", "deepseek-r1:7b")
     api_key = os.getenv("LLM_API_KEY", "")

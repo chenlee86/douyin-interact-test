@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "ZHIBO_ASR=online"
+set "ZHIBO_ASR=gemini"
 pushd "%~dp0.." || exit /b 1
 set "PYTHONUTF8=1"
 ".venv-qwen\Scripts\python.exe" -u launcher.py quick "%~1"

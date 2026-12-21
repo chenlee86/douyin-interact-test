@@ -28,3 +28,5 @@ watch-state.*
 .venv-qwen/
 
 /DEPLOYMENT_LOG.md
+
+/.local/

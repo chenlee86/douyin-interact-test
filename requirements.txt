@@ -11,3 +11,4 @@ python-dotenv==1.2.4
 playwright==1.66.0
 
 tzdata>=2025.2
+pypinyin==0.56.0

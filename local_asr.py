@@ -52,7 +52,7 @@ def recognize(raw):
 
 
 def phrases(pipe):
-    """16 kHz mono s16le. Split on pauses, with a hard cap for continuous speech."""
+    """16 kHz mono s16le. Empty chunks mark silent boundaries for ASR handover."""
     import webrtcvad
     vad = webrtcvad.Vad(2)
     data = bytearray()
@@ -71,8 +71,7 @@ def phrases(pipe):
             else:
                 quiet += 1
         if len(data) >= 224000 or (len(data) >= 80000 and quiet >= 14):
-            if speech >= 8:
-                yield bytes(data)
+            yield bytes(data) if speech >= 8 else b""
             data.clear()
             speech = quiet = 0
 
@@ -109,16 +108,48 @@ def prepare():
         gpu()
 
 
-async def stream(ff, handle, candidate, label="", *, on_gift=None):
-    from gift_alert import match
+async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript=None, gift_catalog=None, gift_exhibition=None):
+    from functools import partial
+    import gift_alert
+    match = partial(gift_alert.match, catalog=gift_catalog, hall=gift_exhibition)
     from voice_notify import is_request
-    def display(text):
-        return "[语音转达，正文已隐藏]" if is_request(text) else text
+    def report(model, text):
+        shown = "[语音转达，正文已隐藏]" if is_request(text) else text
+        print(label, f"[{model}]", shown, flush=True)
+        if on_transcript:
+            on_transcript(model, shown)
     choice = mode()
     if choice in ("online", "dual"):
         from workers_ai_check import review_pcm
     queue = asyncio.Queue(2)
     loop = asyncio.get_running_loop()
+    waiting = False
+
+    async def wait_voice():
+        nonlocal waiting
+        opened = loop.time()
+        waiting = True
+        try:
+            async with asyncio.timeout(30):
+                while True:
+                    started, raw, text, _, source = await queue.get()
+                    if started < opened:
+                        continue
+                    local = gift_alert.voice_answer(text)
+                    if local is False or match(text):
+                        return False
+                    if source == "online" or (source == "dual" and local is True):
+                        cloud = await asyncio.to_thread(review_pcm, raw)
+                        report("Workers AI", cloud)
+                        local = gift_alert.voice_answer(cloud)
+                    if local is not None:
+                        return local
+        except Exception as exc:
+            print(label, "未获主播确认", type(exc).__name__)
+            return False
+        finally:
+            waiting = False
+
     async def consume():
         next_request = 0
         while True:
@@ -140,12 +171,12 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None):
                     continue
                 if not text:
                     continue
-                print(label, "[Workers AI]", display(text))
-            elif source == "dual" and loop.time() >= next_request:
+                report("Workers AI", text)
+            elif source == "dual" and kind != "followup" and loop.time() >= next_request:
                 next_request = loop.time()+15
                 try:
                     cloud = await asyncio.wait_for(asyncio.to_thread(review_pcm,raw),15)
-                    print(label, "[Workers AI]",display(cloud))
+                    report("Workers AI 复核", cloud)
                     if not cloud or candidate(cloud) != "exact":
                         print(label,"云端未确认点名，跳过")
                         continue
@@ -158,40 +189,60 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None):
                 if is_request(text) and candidate(text)=="exact" and loop.time()-started<=20:
                     await handle(text)
                 continue
-            gift = first_gift or match(text) or match(cloud)
+            cloud_gift = match(cloud)
+            gift = first_gift or match(text) or cloud_gift
             if gift:
-                if source == "dual" and first_gift != match(cloud):
+                if source == "dual" and first_gift != cloud_gift:
                     print(label, "礼物口令未获双模型一致确认，跳过")
                 elif on_gift and loop.time()-started <= 20:
-                    await on_gift(gift, source)
+                    if isinstance(gift, gift_alert.Gift):
+                        if source == "dual" and isinstance(cloud_gift, gift_alert.SuggestedGift):
+                            gift = cloud_gift
+                        await on_gift(gift, source, wait_voice)
+                    else:
+                        await on_gift(gift, source)
                 continue
             if "送我" in text and "礼物" in text:
                 print(label, "礼物口令未精确匹配，不送礼、不回复")
                 continue
-            if candidate(text)=="exact" and loop.time()-started <= 20:
+            if candidate(text) and loop.time()-started <= 20:
                 await handle(text)
     task = asyncio.create_task(consume())
     def emit(text):
         if task.done():
             task.result()
-        print(label, "[Gemini Live]", display(text), flush=True)
-        if candidate(text) == "exact":
+        report("Gemini Live", text)
+        kind = candidate(text)
+        if kind or waiting:
             if queue.full():
                 queue.get_nowait()
-            queue.put_nowait((loop.time(), None, text, "exact", "gemini"))
+            queue.put_nowait((loop.time(), None, text, kind, "gemini"))
 
+    retry = None
     try:
         if choice == "gemini":
-            from gemini_live import transcribe
+            from gemini_live import transcribe, reconnect
             if await transcribe(ff.stdout, emit):
                 raise ConnectionError("音频流中断")
             choice = "local"
-            print(label, "本次音频流切换为本地 Qwen", flush=True)
+            ready, resume = asyncio.Event(), asyncio.Event()
+            print(label, "切换为本地 Qwen，后台等待 Gemini 恢复", flush=True)
+            retry = asyncio.create_task(reconnect(ff.stdout, emit, ready, resume))
         chunks = phrases(ff.stdout)
         while True:
+            if retry and (ready.is_set() or retry.done()):
+                resume.set()
+                if await retry:
+                    raise ConnectionError("音频流中断")
+                ready.clear()
+                resume.clear()
+                print(label, "切换为本地 Qwen，后台等待 Gemini 恢复", flush=True)
+                retry = asyncio.create_task(reconnect(ff.stdout, emit, ready, resume))
             raw = await asyncio.to_thread(next, chunks, None)
-            if not raw:
+            if raw is None:
                 raise ConnectionError("音频流中断")
+            if not raw:
+                continue
             if task.done():
                 await task
             if choice == "online":
@@ -201,15 +252,17 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None):
                 continue
             text = await asyncio.to_thread(serial_recognize,raw)
             if text:
-                print(label, "识别", display(text))
+                report("Qwen", text)
                 kind = candidate(text)
-                if not kind:
+                if not kind and not waiting:
                     continue
                 if queue.full():
                     queue.get_nowait()
                 queue.put_nowait((loop.time(),raw,text,kind,choice))
     finally:
+        tasks = [task, retry] if retry else [task]
+        for pending in tasks:
+            pending.cancel()
         ff.kill()
         ff.wait()
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)

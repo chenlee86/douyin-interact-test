@@ -31,8 +31,8 @@ def ledger(day, action, limit):
         if action == "block":
             con.execute("UPDATE quota SET blocked=1 WHERE day=?", (day,))
         elif action == "reserve":
-            updated = con.execute("UPDATE quota SET used=used+1 WHERE day=? AND used<? AND blocked=0",
-                                  (day, limit))
+            updated = con.execute("UPDATE quota SET used=used+1 WHERE day=? AND blocked=0 AND (? IS NULL OR used<?)",
+                                  (day, limit, limit))
             if updated.rowcount != 1:
                 return None
         return con.execute("SELECT used,blocked FROM quota WHERE day=?", (day,)).fetchone()
@@ -42,9 +42,10 @@ class GeminiFreeProvider:
     def __init__(self, model):
         if model != MODEL:
             raise ValueError("免费模式禁止切换模型")
-        self.limit = int(os.environ["GEMINI_DAILY_LIMIT"])
-        if not 0 <= self.limit <= 60:
-            raise ValueError("每日上限必须在 0 到 60 之间")
+        setting = os.environ["GEMINI_DAILY_LIMIT"].strip().lower()
+        self.limit = None if setting == "unlimited" else int(setting)
+        if self.limit is not None and self.limit < 0:
+            raise ValueError("每日上限应为非负整数或 unlimited")
         self.keyfile = Path(os.environ["GEMINI_KEY_FILE"])
         self.fingerprint = os.environ["GEMINI_KEY_SHA256"]
         self.stopped = None
@@ -68,14 +69,15 @@ class GeminiFreeProvider:
                 self.stopped = day
                 log.warning("Gemini 已达上限或被限流，太平洋时间次日再启用")
                 return ""
-            print(f"Gemini 当日请求 {usage[0]}/{self.limit}", flush=True)
+            limit = "本地不限次" if self.limit is None else f"上限 {self.limit} 次"
+            print(f"Gemini 当日回复请求 {usage[0]} 次（{limit}）", flush=True)
             payload = {
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": {"maxOutputTokens": 256, "candidateCount": 1},
             }
             if system_prompt:
                 payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
-            async with httpx.AsyncClient(timeout=12, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=12, follow_redirects=False, proxy=os.getenv("GEMINI_PROXY") or None) as client:
                 response = await asyncio.wait_for(client.post(
                     URL, headers={"x-goog-api-key": key}, json=payload), timeout=18)
             if not response.is_success:

@@ -31,6 +31,7 @@ import subprocess
 import sys
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 # Windows 控制台 UTF-8 兼容
@@ -239,7 +240,7 @@ def ffmpeg_audio(url: str) -> subprocess.Popen:
 
 LOCAL = os.getenv("ASR_BACKEND","cuda") == "cuda"
 AUTO_REPLY_ROOMS = frozenset()
-SEND_COOLDOWN = 30.0
+MAX_REPLY_AGE = 30.0
 
 def normalize_call(text):
     import unicodedata
@@ -258,11 +259,26 @@ def wake_prompt(text):
     return re.sub(WAKE_NAME, "SPICA", unicodedata.normalize("NFKC", text), flags=re.I)
 
 
-def mentions_wake_word(text):
-    return bool(wake_candidate(text))
-
-
 GREETING = "HI,我是SPICA，可以使用HI SPICA+内容和我聊天"
+
+
+TRANSCRIPT_DIR = Path(__file__).resolve().parent / "logs" / "transcripts"
+
+
+def log_transcript(room_id, tag, speaker, text):
+    if not text or not text.strip():
+        return
+    now = datetime.now()
+    path = TRANSCRIPT_DIR / f"{now:%Y-%m-%d}_{room_id}.txt"
+    line = " ".join(text.split())
+    if voice_notify.is_request(line):
+        line = "[语音转达，正文已隐藏]"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8", errors="replace") as f:
+            f.write(f"{now:%H:%M:%S} [{tag}] {speaker}：{line}\n")
+    except OSError as exc:
+        print(f"转写日志写入失败：{exc}")
 
 
 async def announce(room_id, chat):
@@ -290,6 +306,7 @@ async def announce(room_id, chat):
     async def greet():
         if chat.send_confirmed and claim("greeting"):
             ok = await chat.send_message(GREETING)
+            log_transcript(room_id, "已按回车" if ok else "未提交", "SPICA", GREETING)
             print("欢迎语已提交" if ok else "欢迎语未提交，本场不重复尝试")
         if chat.send_confirmed and os.getenv("AUTO_BADGE","false")=="true" and claim("badge"):
             from auto_gifts import attempt
@@ -480,7 +497,7 @@ async def run_both(targets=ROOMS):
                         continue
                     chat.send_confirmed = (room_id in AUTO_REPLY_ROOMS and any(
                         c["name"]=="sessionid" for c in await chat._context.cookies(url)))
-                    print(f"[{room_id}] 正在直播", "SPICA 点名自动回复" if chat.send_confirmed else "仅预览")
+                    print(f"[{room_id}] 正在直播", "SPICA 点名与接话自动回复" if chat.send_confirmed else "仅预览")
                     if await verification.required(chat.page):
                         continue
                     await announce(room_id, chat)
@@ -546,8 +563,32 @@ async def _run_once(room_id: str, chat, llm_engine=None):
         raise ConnectionError("未开播")
     print(f"\n[{room_id}] 已获取流，主播 {info['anchor']}")
 
+    # 只保留本次直播流中已按回车的对话，跳过或发送失败就结束续聊。
+    conversation = []
+
+    def candidate(text):
+        return wake_candidate(text) or ("followup" if conversation else None)
+
+    async def push_dialogue(kind, heard_at, text, reply="", status="未回复"):
+        from monitor.watch import notify
+        if (os.getenv("DRY_RUN","true").lower() != "false" or room_id not in ROOMS
+                or room_id not in AUTO_REPLY_ROOMS or not getattr(chat, "send_confirmed", False)):
+            return
+        url = "https://live.douyin.com/" + room_id
+        if chat.page.url.split("?")[0].rstrip("/") != url or await verification.required(chat.page):
+            return
+        title = f"SPICA {'点名' if kind == 'exact' else '接话'} · {heard_at} · {room_id}"
+        body = "QIQI：" + " ".join(text.split())[:1500] + f"\nSPICA（{status}）"
+        if reply:
+            body += "：" + reply
+        asyncio.get_running_loop().run_in_executor(None, notify, "Telegram", title, body, url)
+
     async def handle(txt):
-        nonlocal last_send_time
+        nonlocal conversation
+        kind = candidate(txt)
+        if not kind:
+            return
+        previous, conversation = conversation, []
         if voice_notify.is_request(txt):
             live = (room_id in ROOMS and room_id in AUTO_REPLY_ROOMS
                     and getattr(chat,"send_confirmed",False)
@@ -555,27 +596,27 @@ async def _run_once(room_id: str, chat, llm_engine=None):
                     and not await verification.required(chat.page))
             await voice_notify.forward(room_id, txt, live=live)
             return
+        heard_at = time.strftime("%H:%M:%S")
         # ── LLM 决策 / 关键词兜底 ──
         reply = None
         source = ""
 
-        if not mentions_wake_word(txt):
-            return
-        elif llm_engine and llm_engine.is_available:
+        prompt = wake_prompt(txt)
+        if llm_engine and llm_engine.is_available:
             now = time.monotonic()
-            if now < getattr(llm_engine, "_next_wake_request", 0):
-                print("SPICA 点名请求冷却中，已跳过")
-                return
-            llm_engine._next_wake_request = now + 30
-            print(f"[{room_id}][LLM 请求] 识别到 SPICA 点名")
-            reply = await llm_engine.generate(wake_prompt(txt), allow_fallback=False)
-            if reply and (time.monotonic() - now >= SEND_COOLDOWN or
+            print(f"[{room_id}][LLM 请求]", "SPICA 点名" if kind == "exact" else "判断是否接话")
+            reply = await llm_engine.generate(prompt, allow_fallback=False, conversation=previous)
+            if reply and (time.monotonic() - now >= MAX_REPLY_AGE or
                           re.search(r"跳过|https?://|www\.|[\r\n]|[0-9]{7,}|无法回答这个问题",reply,re.I)):
                 print("跳过过期或不合适的候选")
+                if kind == "exact":
+                    await push_dialogue(kind, heard_at, txt)
                 return
             if reply:
                 source = "LLM"
 
+        if not reply and kind == "followup":
+            return
         # LLM 未生成 → 关键词兜底
         if not reply:
             matched_keywords = []
@@ -591,39 +632,44 @@ async def _run_once(room_id: str, chat, llm_engine=None):
                 source = f"关键词: {', '.join(matched_keywords)}"
 
         # ── 发送弹幕 ──
+        status = "未回复"
         if reply:
-            now = time.time()
-            if not chat or not getattr(chat,"send_confirmed",False) or room_id not in AUTO_REPLY_ROOMS or source not in {"SPICA 点名", "LLM"} or os.getenv("DRY_RUN","true").lower() != "false":
+            if not chat or not getattr(chat,"send_confirmed",False) or room_id not in AUTO_REPLY_ROOMS or source != "LLM" or os.getenv("DRY_RUN","true").lower() != "false":
                 print(f"[{room_id}][仅预览] {reply}")
-            elif now - getattr(chat, "last_sent", 0) >= SEND_COOLDOWN:
+                log_transcript(room_id, "仅预览", "SPICA", reply)
+            else:
                 print(f"[生成候选，待提交] {reply}")
                 try:
-                    if not await chat.send_message(reply):
+                    submitted = await chat.send_message(reply)
+                    status = "已按回车" if submitted else "未提交"
+                    log_transcript(room_id, status, "SPICA", reply)
+                    if not submitted:
                         print("本次未提交，不自动重发")
                     else:
-                        chat.last_sent = time.time()
+                        conversation = (previous + [(prompt, reply)])[-llm_engine.context_size:]
                 except Exception as e:
+                    status = "提交异常"
+                    log_transcript(room_id, status, "SPICA", reply)
                     print(f"  ⚠️ 弹幕发送异常: {e}")
-            else:
-                print(f"\n  🎯 [{source}] → {reply} (冷却中)")
+        await push_dialogue(kind, heard_at, txt, reply if source == "LLM" else "", status)
 
-    last_send_time = 0
     if LOCAL:
         import local_asr
         from gift_alert import notify
+        catalog = getattr(chat, "gift_catalog", {})
 
-        async def on_gift(key, mode):
+        async def on_gift(key, mode, wait_voice=None):
             if room_id in ROOMS:
                 live = (room_id in AUTO_REPLY_ROOMS and getattr(chat,"send_confirmed",False)
-                        and os.getenv("DRY_RUN","true")=="false")
-                result = None
-                if live and key == "heart" and os.getenv("AUTO_HEART","false")=="true":
-                    from auto_gifts import attempt
-                    result = await attempt(chat,room_id,"heart")
-                await notify(room_id, key, mode, live=live, outcome=result)
+                        and os.getenv("DRY_RUN","true")=="false"
+                        and chat.page.url.split("?")[0].rstrip("/")=="https://live.douyin.com/"+room_id
+                        and not await verification.required(chat.page))
+                await notify(room_id, key, mode, live=live, chat=chat, catalog=catalog, wait_voice=wait_voice)
 
-        return await local_asr.stream(ffmpeg_audio(info["url"]), handle, wake_candidate,
-                                      label=f"[{room_id}]", on_gift=on_gift)
+        return await local_asr.stream(ffmpeg_audio(info["url"]), handle, candidate,
+                                      label=f"[{room_id}]", on_gift=on_gift, gift_catalog=catalog,
+                                      gift_exhibition=getattr(chat, 'gift_exhibition', {}),
+                                      on_transcript=lambda model, text: log_transcript(room_id, model, "QIQI", text))
     # 2. 启动 ffmpeg
     ff = ffmpeg_audio(info["url"])
     await asyncio.sleep(1.5)
@@ -666,10 +712,9 @@ async def _run_once(room_id: str, chat, llm_engine=None):
 
     # 6. 后台读取器 + LLM 决策 + 弹幕发送
     last_text = ""
-    last_send_time = 0.0
 
     async def reader():
-        nonlocal last_text, last_send_time
+        nonlocal last_text
         try:
             async for raw in ws:
                 r = parse_response(raw)
@@ -691,6 +736,7 @@ async def _run_once(room_id: str, chat, llm_engine=None):
                     else:
                         print(f"\r  🎤 {txt}", end="", flush=True)
 
+                    log_transcript(room_id, "火山 ASR", "QIQI", txt)
                     await handle(txt)
         except websockets.ConnectionClosed:
             pass

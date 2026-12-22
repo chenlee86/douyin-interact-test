@@ -129,13 +129,42 @@ class DouyinChat:
     def bind_page(self, page):
         self._page = page
         self.audio_url = None
-        def observe(response):
+        self.gift_catalog = {}
+        self.gift_exhibition = {}
+
+        def clear_gifts(frame):
+            if frame == page.main_frame:
+                self.gift_catalog.clear()
+                self.gift_exhibition.clear()
+        page.on("framenavigated", clear_gifts)
+
+        async def observe(response):
             from urllib.parse import urlsplit
             u = urlsplit(response.url)
             if (response.ok and u.scheme in ("https","http") and
                     (u.hostname or "").endswith(".douyincdn.com") and u.path.endswith(".flv")
                     and getattr(self,"room_path",None) == urlsplit(self._page.url).path):
                 self.audio_url = response.url
+            if (response.ok and u.scheme == "https" and u.hostname == "live.douyin.com"
+                    and u.path in ("/webcast/gift/list/", "/webcast/gift/exhibition/home/")):
+                from gift_alert import catalog_from, exhibition_from
+                room = urlsplit(page.url).path
+                try:
+                    obj = await response.json()
+                    if obj.get("status_code") != 0 or self._page != page or urlsplit(page.url).path != room:
+                        return
+                    if u.path.endswith("/exhibition/home/"):
+                        hall = exhibition_from(obj["data"])
+                        self.gift_exhibition.clear()
+                        self.gift_exhibition.update(hall)
+                        print(f"展馆已读取 {len(hall)} 件礼物", flush=True)
+                        return
+                    catalog = catalog_from(obj["data"])
+                    self.gift_catalog.clear()
+                    self.gift_catalog.update(catalog)
+                    print(f"当前直播间已读取 {len(catalog)} 个礼物名称", flush=True)
+                except Exception as exc:
+                    print("礼物列表读取失败", type(exc).__name__)
         self._page.on("response", observe)
         self._page.on("console", lambda msg: logger.debug(f"[浏览器] {msg.text}"))
 

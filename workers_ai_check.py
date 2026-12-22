@@ -50,7 +50,7 @@ def live_sample():
                 timer.cancel()
                 ff.kill()
                 ff.wait()
-            if len(raw)<32000 or not list(local_asr.phrases(io.BytesIO(raw))):
+            if len(raw)<32000 or not any(local_asr.phrases(io.BytesIO(raw))):
                 print("未检测到语音")
                 continue
             browser.close()

@@ -23,7 +23,7 @@ def notify(channel, title, body, room=room):
         else:
             r = httpx.post("https://api.telegram.org/bot" + cfg["TG_BOT_TOKEN"] + "/sendMessage",
                 json={"chat_id": cfg["TG_CHAT_ID"], "text": title+"\n"+body+"\n"+room,
-                      "disable_web_page_preview": True}, proxy=os.getenv("TG_PROXY"), timeout=12)
+                      "disable_web_page_preview": True}, proxy=os.getenv("TG_PROXY") or cfg.get("TG_PROXY"), timeout=12)
             ok = r.json().get("ok") is True
         print(channel, r.status_code, ok, flush=True)
         return ok

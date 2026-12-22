@@ -22,7 +22,9 @@ def check():
         from gemini_free import GeminiFreeProvider, ledger, today
         provider = GeminiFreeProvider(cfg["LLM_MODEL"])
         used, blocked = ledger(today(), "status", provider.limit)
-        print(f"Gemini 当日已使用 {used}/{provider.limit}，已停用 {bool(blocked or used>=provider.limit)}")
+        limit = "本地不限次" if provider.limit is None else f"上限 {provider.limit} 次"
+        stopped = bool(blocked) or (provider.limit is not None and used >= provider.limit)
+        print(f"Gemini 当日回复请求 {used} 次（{limit}），已停用 {stopped}")
     elif cfg.get("LLM_PROVIDER") == "openai":
         keys.extend(["LLM_BASE_URL","LLM_API_KEY"])
     if douyin_interact.LOCAL:
@@ -39,10 +41,10 @@ def start():
         os.environ["ASR_BACKEND"] = "cuda"
         os.environ.setdefault("ZHIBO_ASR","gemini")
     import douyin_interact as app
-    if any(os.getenv(k)=="true" for k in ("AUTO_BADGE","AUTO_HEART")):
-        print("正式模式按配置自动送灯牌和指定口令小心心，每次 1 钻，每天合计上限 10 钻。preview 禁止赠送。")
+    if os.getenv("AUTO_VOICE_GIFTS") == "true":
+        print("正式模式已开启语音实付：1～3000 钻精确匹配免确认，谐音或纠错需主播确认，≥3001 钻需主播确认及本机或 Telegram 同意。两房每天共 10000 钻。preview 禁止赠送。")
     quick = sys.argv[1]=="quick"
-    arg = sys.argv[2].strip() if quick else input("回车轮询两间、自动回复并按配置点灯牌，1 或 2 单选，preview 仅预览：").strip()
+    arg = sys.argv[2].strip() if quick else input("回车轮询两间、自动回复并按配置送礼，1 或 2 单选，preview 仅预览：").strip()
     silent = arg.lower() == "watch"
     if silent:
         arg = ""
@@ -67,7 +69,7 @@ def start():
     if quick and match[1] in app.ROOMS:
         app.AUTO_REPLY_ROOMS = frozenset([match[1]])
         os.environ["DRY_RUN"]="false"
-        print("公开自动回复已开启，限本房间点名 SPICA，进房问候和 LLM 回复。Ctrl+C 停止。")
+        print("公开自动回复已开启，限本房间进房问候、SPICA 点名和后续接话。Ctrl+C 停止。")
     else:
         print("仅预览，不发送。按 Ctrl+C 停止。")
     sys.argv=[sys.argv[0],match[1]]

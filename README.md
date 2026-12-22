@@ -1,6 +1,6 @@
 # 抖音直播间实时互动系统
 
-[项目仓库 douyin-interact-test](https://github.com/chenlee86/douyin-interact-test) · [Windows 使用说明](使用说明.md)
+[项目仓库 douyin-interact-test](https://github.com/chenlee86/douyin-interact-test) · [Antigravity 运营接手提示词及 Windows 操作参考](使用说明.md)
 
 当前版本支持 Gemini 实时转写、Qwen 本地识别、双房间监控、点名回复和语音转达。首次运行建议使用 `zhibo preview`。正式模式可公开发言，启用自动赠礼后可消耗钻石。密钥、登录资料和模型权重需在本机配置。
 

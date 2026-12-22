@@ -74,6 +74,34 @@ def exhibition_from(data):
     return hall
 
 
+def exhibition_quote(room, hall):
+    lines = [f"展馆报价预览 · 房间 {room} · 仅供参考"]
+    if not hall:
+        return lines[0] + "\n暂无展馆礼物数据"
+    total = 0
+    complete = True
+    for state, title in ((False, "未点亮"), (True, "已点亮"), (None, "状态未知")):
+        items = [g for g in hall if hall[g][0] is state]
+        if not items:
+            continue
+        lines.append(f"【{title} · {len(items)} 种】")
+        for g in sorted(items, key=lambda gift: (gift.price, gift.name)):
+            _, count, goal = hall[g]
+            valid = type(count) is int and type(goal) is int and count >= 0 and goal > 0
+            progress = f"{count}/{goal}" if valid else "未知"
+            line = f"{g.name} · {g.price:,} 钻/件 · 进度 {progress}"
+            if state is False and valid and goal > count:
+                need = goal - count
+                total += need * g.price
+                line += f" · 还差 {need} 件，约 {need*g.price:,} 钻"
+            elif state is not True:
+                complete = False
+                line += " · 待核实"
+            lines.append(line)
+    lines.append(f"全部点亮预计还需 {total:,} 钻" if complete else f"可计算部分还需 {total:,} 钻，未计待核实项")
+    return "\n".join(lines)
+
+
 def hall_match(name, catalog, hall):
     if not name:
         return "展馆未指定礼物"
@@ -310,8 +338,10 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
             suggested = isinstance(key, SuggestedGift)
             if suggested:
                 body += "\n谐音或错字候选，需主播确认。"
-            need_voice = suggested or key.price > AUTO_MAX
-            notice = "等待主播语音确认，30 秒超时取消。" if need_voice else "小额免确认，正在核对礼物。"
+            approval_text = "60 秒内本机点同意，或群创建者直接回复本条「同意」。回复「拒绝」可取消。"
+            notice = approval_text if key.price > AUTO_MAX else "小额免确认，正在核对礼物。"
+            if suggested:
+                notice = "等待主播语音确认，30 秒超时取消。"
             msg = await api("sendMessage", chat_id=group, text=body+"\n"+notice)
 
             async def status(text):
@@ -320,7 +350,7 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
 
             deadline = 0
             channel = "小额免确认"
-            if need_voice:
+            if suggested:
                 question = f"QIQI，送1个{key.name}，{key.price}钻，确定请说“确定送吧”"
                 if not wait_voice or not await chat.send_message(question):
                     await status("确认弹幕未提交，未赠送。")
@@ -333,9 +363,11 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
                     return
                 channel = "主播已确认"
             if key.price > AUTO_MAX:
-                await status("主播已确认，请回复下一条授权消息。")
-                msg = await api("sendMessage", chat_id=group,
-                                text=body+"\n主播已确认。60 秒内本机点同意，或群创建者直接回复本条「同意」。回复「拒绝」可取消。")
+                if suggested:
+                    await status("主播已确认，请回复下一条授权消息。")
+                    msg = await api("sendMessage", chat_id=group, text=body+"\n主播已确认。"+approval_text)
+                else:
+                    channel = "准确匹配"
                 via = await owner_approval(api, group, cfg.get("TG_APPROVER_ID"),
                                            msg["message_id"], room, key, available)
                 if not via:

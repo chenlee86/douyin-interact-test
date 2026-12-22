@@ -147,7 +147,7 @@ class DouyinChat:
                 self.audio_url = response.url
             if (response.ok and u.scheme == "https" and u.hostname == "live.douyin.com"
                     and u.path in ("/webcast/gift/list/", "/webcast/gift/exhibition/home/")):
-                from gift_alert import catalog_from, exhibition_from
+                from gift_alert import catalog_from, exhibition_from, exhibition_quote
                 room = urlsplit(page.url).path
                 try:
                     obj = await response.json()
@@ -157,7 +157,10 @@ class DouyinChat:
                         hall = exhibition_from(obj["data"])
                         self.gift_exhibition.clear()
                         self.gift_exhibition.update(hall)
-                        print(f"展馆已读取 {len(hall)} 件礼物", flush=True)
+                        if os.getenv("DRY_RUN", "true").lower() == "true":
+                            print(exhibition_quote(room.strip("/"), hall), flush=True)
+                        else:
+                            print(f"展馆已读取 {len(hall)} 件礼物", flush=True)
                         return
                     catalog = catalog_from(obj["data"])
                     self.gift_catalog.clear()

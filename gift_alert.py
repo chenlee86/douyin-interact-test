@@ -5,10 +5,10 @@ from typing import NamedTuple
 import re
 import time
 import unicodedata
-from pathlib import Path
 
 import httpx
-from dotenv import dotenv_values
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from monitor.watch import cfg
 
 GIFTS = {"heart": "小心心", "badge": "粉丝团灯牌", "call": "为你打call"}
 GIFT_WORDS = ("暮光恋人", "闪耀星辰", "浪漫圣诞夜")
@@ -30,6 +30,18 @@ def normalize(text):
     return re.sub(r"[\s.,!。·、]+", "", text)
 
 
+PINNED_HEART = Gift("小心心", 463, 1)
+
+
+def gift_options(catalog, name):
+    name = normalize(name)
+    options = catalog.get(name, set())
+    if name == PINNED_HEART.name:
+        pinned = {g for g in options if g.id == PINNED_HEART.id}
+        return pinned if pinned == {PINNED_HEART} else set()
+    return options
+
+
 def catalog_from(data):
     catalog = {}
     groups = [data.get("gifts") or []]
@@ -45,6 +57,10 @@ def catalog_from(data):
             catalog.setdefault(normalize(name), set()).add(Gift(
                 name, gid if type(gid) is int else 0, price if type(price) is int else 0))
     return catalog
+
+
+class IndirectGift(Gift):
+    """An indirect request always needs the host's explicit confirmation."""
 
 
 class HallGift(Gift):
@@ -121,15 +137,34 @@ def hall_match(name, catalog, hall):
     if len(options) != 1:
         return "gift:" + name
     gift = options[0]
-    if hall[gift][0] is not False or catalog.get(normalize(gift.name)) != {gift}:
+    if hall[gift][0] is not False or gift_options(catalog, gift.name) != {gift}:
         return "gift:" + gift.name
     return gift if exact else SuggestedGift(*gift)
 
 
+def normalize_command(text):
+    return re.sub(r"^((?:hi|嗨)?)(?:spika|spiker?|spider)(?![a-z0-9_])", r"\1spica", normalize(text))
+
+
 def match(text, catalog=None, hall=None):
-    text = normalize(text)
+    text = normalize_command(text)
+    if re.search(r"不行|别送|不要送|不用送|算了|取消", text):
+        return None
     # Only a complete, single-item command can create a payable quote.
-    call = r"(?:hi|嗨)?(?:spica|spika|spike|斯皮卡|斯派卡|斯派克|思必卡)"
+    call = r"(?:hi|嗨)?(?:spica|斯皮卡|斯派卡|斯派克|思必卡)"
+    indirect = re.fullmatch(
+        call + r"(?:(?:你)?(?:能不能|可以|能)(?:带我看(?:看)?|让我(?:看看|见识一下))|我想(?:看看|要))"
+        r"(?:[一1]?个)?(礼物)?(.+?)(?:吗|嘛|吧|呢)?[?]?", text)
+    if indirect:
+        name = indirect[2]
+        options = gift_options(catalog or {}, name)
+        if len(options) == 1:
+            gift = next(iter(options))
+            if gift.id > 0 and gift.price > 0:
+                return IndirectGift(*gift)
+        if name in (catalog or {}) or name in GIFT_WORDS or indirect[1]:
+            return "gift:" + name
+        return None
     order = re.fullmatch(call + r"(?:送我|给我送)[一1]?个(?:礼物)?(.+)", text)
     exhibition = re.fullmatch(
         call + r"(?:请)?(?:(?:送我|给我送|帮我点亮|给我点亮|点亮)(?:[一1]?个)?(?:礼物)?"
@@ -138,7 +173,9 @@ def match(text, catalog=None, hall=None):
     if exhibition:
         return hall_match(exhibition[1], catalog or {}, hall or {})
     if order and catalog:
-        options = catalog.get(order[1], set())
+        options = gift_options(catalog, order[1])
+        if order[1] == PINNED_HEART.name and not options:
+            return "gift:" + order[1]
         if len(options) == 1:
             gift = next(iter(options))
             if gift.id > 0 and gift.price > 0:
@@ -170,21 +207,35 @@ def describe(key, catalog):
     if isinstance(key, Gift):
         return f"{key.name} × 1 · {key.price} 钻"
     name = GIFTS.get(key, key.removeprefix("gift:"))
-    options = catalog.get(normalize(name), set())
+    options = gift_options(catalog, name)
+    if normalize(name) == PINNED_HEART.name and not options:
+        return "小心心 · 未核实固定 ID 463 的单价为 1 钻，仅提醒，不赠送。"
     prices = {g.price for g in options if g.price > 0}
     if options:
         name = min(g.name for g in options)
+    if len(options) > 1:
+        details = "、".join(f"ID {g.id}（{g.price} 钻）" if g.price > 0 else f"ID {g.id}（价格未知）"
+                           for g in sorted(options))
+        return f"{name} · 同名礼物无法唯一确定，仅提醒，不赠送。{details}"
     if not prices:
         return f"{name}（当前列表未确认价格）"
-    price = " / ".join(f"{n} 钻" for n in sorted(prices))
-    return f"{name} · " + ("同名多价 " if len(prices) > 1 else "单价 ") + price
+    return f"{name} · 单价 {next(iter(prices))} 钻"
 
 
-async def balance(page):
-    try:
-        response = await page.request.get(
+async def balance(page, *, alert_only=False):
+    async def query(timeout):
+        return await page.request.get(
             "https://www.douyin.com/webcast/wallet_api/get_exchange_income/",
-            params={"account_type": "0", "aid": "1128"}, timeout=5000, max_redirects=0)
+            params={"account_type": "0", "aid": "1128"}, timeout=timeout, max_redirects=0)
+
+    try:
+        try:
+            response = await query(5000)
+        except (TimeoutError, PlaywrightTimeoutError):
+            if not alert_only:
+                raise
+            print("提醒查询余额超时，重查一次，不触发送礼", flush=True)
+            response = await query(3000)
         try:
             obj = await response.json() if response.ok else {}
             if obj.get("status_code") == 0:
@@ -198,34 +249,15 @@ async def balance(page):
     return None
 
 
-async def telegram_approval(api, group, owner, message_id, deadline):
-    """Read without advancing the shared bot's update offset."""
-    while time.monotonic() < deadline:
-        updates = await api("getUpdates", timeout=0)
-        for update in updates:
-            msg = update.get("message", {})
-            user = msg.get("from", {})
-            if (str(msg.get("chat", {}).get("id")) != group
-                    or str(user.get("id")) != owner or user.get("is_bot") is not False
-                    or "sender_chat" in msg or "forward_origin" in msg
-                    or msg.get("reply_to_message", {}).get("message_id") != message_id):
-                continue
-            answer = msg.get("text", "").strip()
-            if answer in ("同意", "拒绝", "不同意", "取消"):
-                return answer == "同意" and time.monotonic() < deadline
-        await asyncio.sleep(2)
-    return False
-
-
 def voice_answer(text):
-    text = normalize(text)
+    text = normalize_command(text)
     if re.search(r"不要|别送|算了|取消|不用送|不送|不确定", text):
         return False
     if re.fullmatch(r"(?:spica|斯皮卡|斯派卡|斯派克|思必卡)?(?:确定送吧|确认赠送|确定要送)", text):
         return True
 
 
-async def owner_approval(api, group, owner, message_id, room, gift, available):
+async def owner_approval(inbox, message_id, room, gift, available):
     deadline = time.monotonic() + 60
     remote = None
     window = None
@@ -236,8 +268,8 @@ async def owner_approval(api, group, owner, message_id, room, gift, available):
             choice.set_result(value)
 
     try:
-        if owner and owner.isdecimal():
-            remote = asyncio.create_task(telegram_approval(api, group, owner, message_id, deadline))
+        if inbox and inbox.owner:
+            remote = asyncio.create_task(inbox.approval(message_id))
         try:
             import tkinter as tk
             from tkinter import ttk
@@ -294,7 +326,7 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
         state = {True: "已点亮", False: "未点亮", None: "状态不明"}[lit]
         progress = f" {count}/{goal}" if type(count) is int and type(goal) is int else ""
         body += f"\n展馆 · {gift.name} {gift.price} 钻 · {state}{progress}"
-    print(body)
+    print(f"[{time.strftime('%H:%M:%S')}] {body}", flush=True)
     if not live or os.getenv("DRY_RUN","true").lower() != "false":
         return
     now = time.monotonic()
@@ -303,9 +335,8 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
         print("同一口令提醒冷却中")
         return
     _next_alert[cooldown] = now + 60
-    available = await balance(chat.page)
+    available = await balance(chat.page, alert_only=not isinstance(key, Gift))
     body += "\n请求时余额：" + (f"{available} 钻" if available is not None else "未能读取")
-    cfg = dotenv_values(Path(__file__).resolve().parent / "monitor" / ".env")
     token = os.getenv("TG_BOT_TOKEN") or cfg.get("TG_BOT_TOKEN")
     group = os.getenv("TG_CHAT_ID") or cfg.get("TG_CHAT_ID")
     if not token or not group:
@@ -316,9 +347,6 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
             async def api(method, **payload):
                 response = await client.post(f"https://api.telegram.org/bot{token}/{method}", json=payload)
                 obj = response.json()
-                if method == "getUpdates" and response.status_code == 409:
-                    await asyncio.sleep(8)
-                    return []
                 if not response.is_success or not obj.get("ok"):
                     raise RuntimeError("Telegram 请求失败")
                 return obj["result"]
@@ -331,16 +359,19 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
             elif not budget(room, key):
                 stop = "超出每日预算或仍在冷却，未赠送。"
             if stop:
+                print(f"[{room}] {stop}", flush=True)
                 await api("sendMessage", chat_id=group, text=body+"\n"+stop)
                 return
 
             body += f"\n请求时今日剩余预算：{budget(room, key, remaining=True)} 钻"
-            suggested = isinstance(key, SuggestedGift)
-            if suggested:
+            needs_voice = isinstance(key, (SuggestedGift, IndirectGift))
+            if isinstance(key, IndirectGift):
+                body += "\n委婉索礼，需主播确认。"
+            elif isinstance(key, SuggestedGift):
                 body += "\n谐音或错字候选，需主播确认。"
             approval_text = "60 秒内本机点同意，或群创建者直接回复本条「同意」。回复「拒绝」可取消。"
             notice = approval_text if key.price > AUTO_MAX else "小额免确认，正在核对礼物。"
-            if suggested:
+            if needs_voice:
                 notice = "等待主播语音确认，30 秒超时取消。"
             msg = await api("sendMessage", chat_id=group, text=body+"\n"+notice)
 
@@ -350,7 +381,7 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
 
             deadline = 0
             channel = "小额免确认"
-            if suggested:
+            if needs_voice:
                 question = f"QIQI，送1个{key.name}，{key.price}钻，确定请说“确定送吧”"
                 if not wait_voice or not await chat.send_message(question):
                     await status("确认弹幕未提交，未赠送。")
@@ -363,19 +394,19 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
                     return
                 channel = "主播已确认"
             if key.price > AUTO_MAX:
-                if suggested:
+                if needs_voice:
                     await status("主播已确认，请回复下一条授权消息。")
                     msg = await api("sendMessage", chat_id=group, text=body+"\n主播已确认。"+approval_text)
                 else:
                     channel = "准确匹配"
-                via = await owner_approval(api, group, cfg.get("TG_APPROVER_ID"),
-                                           msg["message_id"], room, key, available)
+                via = await owner_approval(chat.inbox, msg["message_id"], room, key, available)
                 if not via:
                     await status("未获授权或已取消，未赠送。")
                     return
                 channel += f"，{via}已同意"
                 deadline = time.monotonic() + 22
-            result = await attempt(chat, room, key, approved_until=deadline)
+            async with chat.ui_lock:
+                result = await attempt(chat, room, key, approved_until=deadline)
             print("礼物处理", result, flush=True)
             await status(channel + "\n" + result + f"\n今日剩余预算：{budget(room, key, remaining=True)} 钻")
             if permitted(chat, room, key):

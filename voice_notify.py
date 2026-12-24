@@ -13,7 +13,7 @@ from monitor import watch
 
 DB = Path(__file__).resolve().parent / ".local" / "voice-notify.sqlite3"
 GAP = r"[\s.,，。!！、·:：]*"
-NAME = r"(?:s[\s.·]*p[\s.·]*i[\s.·]*c[\s.·]*a|spika|spike|[斯思司丝史施][皮匹比必派][卡咖喀克])"
+NAME = r"(?:s[\s.·]*p[\s.·]*i[\s.·]*c[\s.·]*a|spika|spiker?|spider|[斯思司丝史施][皮匹比必派][卡咖喀克])"
 PREFIX = re.compile(r"^\s*(?:hi|嗨|嘿|海)"+GAP+NAME+GAP+r"[帮幫]\s*我\s*[发發]\s*送\s*(?:信\s*息|消\s*息)",re.I)
 INTENT = re.compile(r"[帮幫]\s*我\s*[发發]\s*送\s*(?:信\s*息|消\s*息)")
 

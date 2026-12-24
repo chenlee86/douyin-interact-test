@@ -105,6 +105,7 @@ class DouyinChat:
         Path("screenshots").mkdir(exist_ok=True)
         self.user_data_dir = str(Path(__file__).parent / "browser_data")
         self.headless = headless
+        self.ui_lock = asyncio.Lock()
         self._playwright = None
         self._context = None
         self._page = None
@@ -312,6 +313,11 @@ class DouyinChat:
         return None
 
     async def send_message(self, text: str) -> bool:
+        async with self.ui_lock:
+            self.last_chat_status = ""
+            return await self._send_message(text)
+
+    async def _send_message(self, text: str) -> bool:
         """One attempt only. Return whether Enter was pressed, not audience delivery."""
         if os.getenv("DRY_RUN","true").lower() != "false" or not getattr(self,"send_confirmed",False):
             print("仅预览",text)
@@ -343,15 +349,37 @@ class DouyinChat:
             if not await ready():
                 return stop("房间或验证状态变化")
             await elem.click(timeout=2500)
-            if await editor_value(elem) or not await elem.evaluate("el=>el===document.activeElement"):
-                return stop("输入框已有内容或没有焦点")
+            if await editor_value(elem):
+                return stop("点击后输入框已有内容，已保留")
+            if not await elem.evaluate("el=>el===document.activeElement"):
+                return stop("点击后弹幕框未获得焦点")
             await page.keyboard.insert_text(text)
             await asyncio.sleep(.3)
             if await editor_value(elem)!=clean_editor_text(text):
                 return stop("输入内容不完整或已改变，不按回车")
             before = await echo_count(page,text)
-            if not await ready() or not await elem.evaluate("el=>el===document.activeElement") or await editor_value(elem)!=clean_editor_text(text):
-                return stop("焦点、草稿或页面状态发生变化")
+            if not await ready():
+                return stop("提交前房间、验证或发送权限变化")
+            if await editor_value(elem) != clean_editor_text(text):
+                return stop("提交前内容已变化，已保留")
+            focus = await elem.evaluate("""el => {
+                if (!el.isConnected) return 'detached';
+                if (document.activeElement === el) return 'ready';
+                if (document.activeElement !== document.body || !document.hasFocus()) return 'elsewhere';
+                el.focus({preventScroll:true});
+                return 'restored';
+            }""")
+            if focus == "detached":
+                return stop("弹幕框已被页面替换")
+            if focus == "elsewhere":
+                return stop("焦点已转到其他控件或窗口，保留输入内容")
+            if focus == "restored":
+                if not await ready():
+                    return stop("恢复焦点后页面状态变化")
+                if await editor_value(elem) != clean_editor_text(text):
+                    return stop("恢复焦点后内容变化，已保留")
+                if not await elem.evaluate("el=>el.isConnected && el===document.activeElement"):
+                    return stop("弹幕框未能恢复焦点")
             await page.keyboard.press("Enter")
             pressed = True
             self.chat_status("已按回车，等待聊天区回显")
@@ -431,7 +459,8 @@ async def editor_value(elem):
 
 async def echo_count(page,text):
     return await page.evaluate("""msg=>{
-        const area = document.querySelector('#chatroom .webcast-chatroom___list, #chatroom .webcast-chatroom');
+        const area = document.querySelector('#chatroom .webcast-chatroom___list')
+            || document.querySelector('#chatroom .webcast-chatroom');
         return area ? area.innerText.split(msg).length - 1 : 0;
     }""",text)
 

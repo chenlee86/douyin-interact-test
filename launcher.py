@@ -42,7 +42,7 @@ def start():
         os.environ.setdefault("ZHIBO_ASR","gemini")
     import douyin_interact as app
     if os.getenv("AUTO_VOICE_GIFTS") == "true":
-        print("正式模式已开启语音实付：1～3000 钻精确匹配免确认，谐音或纠错需主播确认，≥3001 钻需本机或 Telegram 同意。两房每天共 10000 钻。preview 禁止赠送。")
+        print("正式模式已开启语音实付：1～3000 钻明确口令精确匹配免确认，委婉索礼、谐音或纠错需主播确认，≥3001 钻需本机或 Telegram 同意。两房每天共 10000 钻。preview 禁止赠送。")
     quick = sys.argv[1]=="quick"
     arg = sys.argv[2].strip() if quick else input("回车轮询两间、自动回复并按配置送礼，1 或 2 单选，preview 仅预览：").strip()
     silent = arg.lower() == "watch"

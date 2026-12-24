@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sqlite3
 import verification
-from gift_alert import Gift, HallGift, balance, normalize, AUTO_MAX
+from gift_alert import Gift, HallGift, balance, gift_options, AUTO_MAX
 import time
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -26,7 +26,7 @@ def permitted(chat, room, kind):
         return False
     if isinstance(kind, Gift):
         enabled = (os.getenv("AUTO_VOICE_GIFTS") == "true" and kind.id > 0 and kind.price > 0
-                   and chat.gift_catalog.get(normalize(kind.name)) == {kind})
+                   and gift_options(chat.gift_catalog, kind.name) == {kind})
     else:
         enabled = kind in NAMES and os.getenv("AUTO_"+kind.upper(),"false").lower()=="true"
     return (room in ROOMS and enabled and os.getenv("DRY_RUN","true").lower()=="false"

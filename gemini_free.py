@@ -73,7 +73,7 @@ class GeminiFreeProvider:
             print(f"Gemini 当日回复请求 {usage[0]} 次（{limit}）", flush=True)
             payload = {
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {"maxOutputTokens": 256, "candidateCount": 1},
+                "generationConfig": {"maxOutputTokens": 256, "candidateCount": 1, "temperature": 0.6},
             }
             if system_prompt:
                 payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}

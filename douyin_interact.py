@@ -247,7 +247,7 @@ def normalize_call(text):
     return unicodedata.normalize("NFKC", text).lower().translate(str.maketrans("嗎還歡來","吗还欢来"))
 
 WAKE_NAME = (r"(?:[斯思司丝史施][\s·,，]*(?:[皮批匹比碧必派拍培贝][\s·,，]*[卡咖喀克加]|派克)"
-             r"|(?<![a-z0-9_])(?:hi[\s,，!！]*)?(?:" + r"[\s.·,，]*".join("spica") + r"|spika|spike)(?![a-z0-9_]))")
+             r"|(?<![a-z0-9_])(?:hi[\s,，!！]*)?(?:" + r"[\s.·,，]*".join("spica") + r"|spika|spiker?|spider)(?![a-z0-9_]))")
 
 
 def wake_candidate(text):
@@ -418,6 +418,7 @@ ROOMS = ("41936537131", "68518845364")
 import verification
 import voice_notify
 from standby import Standby
+from telegram_chat import TelegramInbox
 
 SHOW_ON_START = False
 
@@ -507,7 +508,11 @@ async def run_both(targets=ROOMS):
                         engines[room_id] = create_engine_from_env()
                     if not chat.audio_url:
                         await asyncio.sleep(3)
+                    chat.inbox = TelegramInbox(room_id, chat) if chat.send_confirmed else None
                     task = asyncio.create_task(_run_once(room_id,chat,engines.get(room_id)))
+                    tasks = [task]
+                    if chat.inbox:
+                        tasks.append(asyncio.create_task(chat.inbox.run()))
                     try:
                         while not task.done():
                             done,_ = await asyncio.wait({task},timeout=2)
@@ -519,8 +524,11 @@ async def run_both(targets=ROOMS):
                         if task.done():
                             await task
                     finally:
-                        task.cancel()
-                        await asyncio.gather(task,return_exceptions=True)
+                        chat.send_confirmed = False
+                        for pending in tasks:
+                            pending.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                        chat.inbox = None
                 except Exception as error:
                     if chat.page.is_closed():
                         return
@@ -602,6 +610,11 @@ async def _run_once(room_id: str, chat, llm_engine=None):
         source = ""
 
         prompt = wake_prompt(txt)
+        if re.search(r"SPICA[\s,、。.!！]*(?:送我|给我送)[一1]?个", prompt):
+            status = "索礼语句未完整匹配，未送礼、未回复"
+            print(f"[{room_id}] {status}")
+            await push_dialogue(kind, heard_at, txt, status=status)
+            return
         if llm_engine and llm_engine.is_available:
             now = time.monotonic()
             print(f"[{room_id}][LLM 请求]", "SPICA 点名" if kind == "exact" else "判断是否接话")
@@ -643,6 +656,9 @@ async def _run_once(room_id: str, chat, llm_engine=None):
                     submitted = await chat.send_message(reply)
                     status = "已按回车" if submitted else "未提交"
                     log_transcript(room_id, status, "SPICA", reply)
+                    detail = getattr(chat, "last_chat_status", "")
+                    if detail:
+                        status = f"已按回车，{detail}" if submitted else detail
                     if not submitted:
                         print("本次未提交，不自动重发")
                     else:

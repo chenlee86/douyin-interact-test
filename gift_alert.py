@@ -19,6 +19,7 @@ _next_alert = {}
 
 
 AUTO_MAX = 3000
+GIFT_STEM_WINDOW = 4.0
 
 
 class Gift(NamedTuple):
@@ -208,12 +209,31 @@ def normalize_command(text):
     return re.sub(r"^((?:hi|嗨)?)(?:spika|spiker?|spider)(?![a-z0-9_])", r"\1spica", normalize(text))
 
 
+_GIFT_CALL = r"(?:hi|嗨)?(?:spica|斯皮卡|斯派卡|斯派克|斯迈克|思必卡)"
+_GIFT_STEM_RE = re.compile(
+    _GIFT_CALL
+    + r"(?:"
+    + r"(?:送我|给我送)[一1]?个(?:礼物)?"
+    + r"|(?:请)?(?:(?:送我|给我送|帮我点亮|给我点亮|点亮)(?:[一1]?个)?(?:礼物)?展馆(?:里面|里)?(?:的)?|(?:礼物)?展馆(?:里面|里)?(?:还差|差|缺|还缺))(?:[一1]?个)?(?:礼物)?"
+    + r"|(?:(?:你)?(?:能不能|可以|能)(?:带我看(?:看)?|让我(?:看看|见识一下))|我想(?:看看|要))(?:[一1]?个)?(?:礼物)?"
+    + r")$"
+)
+
+
+def gift_stem(text):
+    norm = re.sub(r"(?<![a-z0-9_])(?:spika|spiker?|spider)(?![a-z0-9_])", "spica", normalize(text))
+    if not norm or re.search(r"不行|别送|不要送|不用送|算了|取消", norm):
+        return ""
+    m = _GIFT_STEM_RE.search(norm)
+    return m.group(0) if m else ""
+
+
 def match(text, catalog=None, hall=None):
     text = normalize_command(text)
     if re.search(r"不行|别送|不要送|不用送|算了|取消", text):
         return None
     # Only a complete, single-item command can create a payable quote.
-    call = r"(?:hi|嗨)?(?:spica|斯皮卡|斯派卡|斯派克|思必卡)"
+    call = _GIFT_CALL
     indirect = re.fullmatch(
         call + r"(?:(?:你)?(?:能不能|可以|能)(?:带我看(?:看)?|让我(?:看看|见识一下))|我想(?:看看|要))"
         r"(?:[一1]?个)?(礼物)?(.+?)(?:吗|嘛|吧|呢)?[?]?", text)
@@ -319,7 +339,7 @@ def voice_answer(text):
     text = normalize_command(text)
     if re.search(r"不要|别送|算了|取消|不用送|不送|不确定|不是|不对", text):
         return False
-    if re.fullmatch(r"(?:spica|斯皮卡|斯派卡|斯派克|思必卡)?(?:确定送吧|确认赠送|确定要送|就是这个送吧|是这个送吧|对送吧)", text):
+    if re.fullmatch(r"(?:spica|斯皮卡|斯派卡|斯派克|斯迈克|思必卡)?(?:确定送吧|确认赠送|确定要送|就是这个送吧|是这个送吧|对送吧)", text):
         return True
 
 

@@ -208,15 +208,51 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
             if candidate(text) and loop.time()-started <= 20:
                 await handle(text)
     task = asyncio.create_task(consume())
+    pending_stem = ""
+    pending_until = 0.0
+
+    def enqueue(text, raw, source):
+        nonlocal pending_stem, pending_until
+        now = loop.time()
+        if waiting:
+            pending_stem = ""
+            pending_until = 0.0
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait((now, raw, text, candidate(text), source))
+            return
+        if source != "dual" and pending_stem:
+            if now <= pending_until:
+                stitched = pending_stem + text
+                pending_stem = ""
+                pending_until = 0.0
+                if isinstance(match(stitched), gift_alert.Gift):
+                    print(label, f"[拼句礼物口令] {stitched}", flush=True)
+                    if queue.full():
+                        queue.get_nowait()
+                    queue.put_nowait((now, raw, stitched, "exact", source))
+                    return
+            else:
+                pending_stem = ""
+                pending_until = 0.0
+        if source != "dual":
+            stem = gift_alert.gift_stem(text)
+            if stem and not match(text):
+                pending_stem = stem
+                pending_until = now + gift_alert.GIFT_STEM_WINDOW
+                print(label, f"[等待补全礼物名 {int(gift_alert.GIFT_STEM_WINDOW)}s] {stem}", flush=True)
+                return
+        kind = candidate(text)
+        if kind:
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait((now, raw, text, kind, source))
+
     def emit(text):
         if task.done():
             task.result()
         report("Gemini Live", text)
-        kind = candidate(text)
-        if kind or waiting:
-            if queue.full():
-                queue.get_nowait()
-            queue.put_nowait((loop.time(), None, text, kind, "gemini"))
+        enqueue(text, None, "gemini")
 
     retry = None
     try:
@@ -253,12 +289,7 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
             text = await asyncio.to_thread(serial_recognize,raw)
             if text:
                 report("Qwen", text)
-                kind = candidate(text)
-                if not kind and not waiting:
-                    continue
-                if queue.full():
-                    queue.get_nowait()
-                queue.put_nowait((loop.time(),raw,text,kind,choice))
+                enqueue(text, raw, choice)
     finally:
         tasks = [task, retry] if retry else [task]
         for pending in tasks:

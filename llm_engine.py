@@ -146,10 +146,12 @@ class BaseProvider:
 class OpenAIProvider(BaseProvider):
     """OpenAI 兼容 API（适配 OpenAI / 豆包 / 百炼 / DeepSeek）"""
     
-    def __init__(self, api_key: str, base_url: str, model: str):
+    def __init__(self, api_key: str, base_url: str, model: str, timeout: float = 15, retries: int = 2):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self.timeout = timeout
+        self.retries = max(1, retries)
     
     async def generate(self, prompt: str, system_prompt: str | None = None) -> str:
         import httpx
@@ -158,6 +160,8 @@ class OpenAIProvider(BaseProvider):
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
+        dots = self.model == "dots3-note-prev"
+        xing = self.model == "xing4.1-preview"
         payload = {
             "model": self.model,
             "messages": [
@@ -165,23 +169,25 @@ class OpenAIProvider(BaseProvider):
                 {"role": "user", "content": prompt},
             ],
             "temperature": 0.6,
-            "max_tokens": 1024 if self.model == "dots3-note-prev" else 80,
+            "max_tokens": 1024 if (dots or xing) else 80,
         }
         
-        dots = self.model == "dots3-note-prev"
         if dots:
             payload["thinking"] = {"type": "disabled"}
-        for attempt in range(2):
+        elif xing:
+            payload["thinking"] = {"type": "enabled", "level": "low"}
+            payload["reasoning_effort"] = "low"
+        for attempt in range(self.retries):
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(15, connect=6)) as client:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout, connect=min(6, self.timeout))) as client:
                     resp = await asyncio.wait_for(client.post(
                         f"{self.base_url}/chat/completions",
-                        headers=headers, json=payload), timeout=18)
+                        headers=headers, json=payload), timeout=self.timeout + 3)
                 resp.raise_for_status()
                 choice = resp.json()["choices"][0]
                 reason = choice.get("finish_reason")
                 if reason == "length":
-                    if dots and not attempt:
+                    if dots and not attempt and self.retries > 1:
                         payload["max_tokens"] = 2048
                         logger.warning("模型输出被截断，扩大额度重试一次")
                         continue
@@ -192,7 +198,7 @@ class OpenAIProvider(BaseProvider):
                     logger.warning("接口无正文，结束原因 %s", reason)
                 return reply.strip("\"'「」")
             except (httpx.TransportError, asyncio.TimeoutError) as e:
-                if not attempt:
+                if attempt < self.retries - 1:
                     logger.warning("模型连接异常 %s，重试一次",type(e).__name__)
                     await asyncio.sleep(0.5)
                     continue
@@ -240,6 +246,25 @@ class OllamaProvider(BaseProvider):
         except Exception as e:
             logger.warning(f"Ollama 请求失败: {e}")
             return ""
+
+
+class FallbackProvider(BaseProvider):
+    """按顺序尝试多个 Provider；仅在前一个返回空正文时无缝切换到备选（[跳过] 视为有效结果不触发切换）。"""
+
+    def __init__(self, providers: list[tuple[str, BaseProvider]]):
+        self.providers = providers
+
+    async def generate(self, prompt: str, system_prompt: str | None = None, *, accept=None) -> str:
+        for idx, (label, provider) in enumerate(self.providers):
+            reply = await provider.generate(prompt, system_prompt=system_prompt)
+            ok = accept(reply) if accept else bool(reply)
+            if ok:
+                if idx > 0:
+                    logger.info("↪️ 备选模型 %s 已接管回复", label)
+                return reply
+            if idx < len(self.providers) - 1:
+                logger.warning("⚠️ 主模型 %s 未返回可用回复，自动切换备选模型", label)
+        return ""
 
 
 def _clean_spica_reply(reply: str) -> str:
@@ -301,9 +326,13 @@ class LLMReplyGenerator:
         context_size: int = 3,
         personas: list | None = None,
         rotate_interval: int = 300,
+        fallback_provider: str = "",
+        fallback_model: str = "",
     ):
         self.provider_name = provider
         self.model = model
+        self.fallback_provider_name = fallback_provider
+        self.fallback_model = fallback_model
         self.context_size = context_size
         self._history: list[str] = []  # 最近 N 轮主播话术
         self._last_replies: list[str] = []  # 最近 N 轮回复
@@ -366,6 +395,8 @@ class LLMReplyGenerator:
     
     def _init_provider(self, api_key: str, base_url: str):
         """初始化 LLM provider"""
+        primary = None
+        backup = None
         try:
             kwargs = {"model": self.model}
             
@@ -373,20 +404,49 @@ class LLMReplyGenerator:
                 kwargs["api_key"] = api_key or os.getenv("LLM_API_KEY", "")
                 kwargs["base_url"] = base_url or os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
                 if not kwargs["api_key"]:
-                    logger.warning("⚠️ LLM_API_KEY 未配置，LLM 引擎将使用关键词兜底")
-                    self._available = False
-                    return
-            
+                    logger.warning("⚠️ LLM_API_KEY 未配置，主模型不可用")
+                else:
+                    if self.fallback_provider_name:
+                        kwargs["timeout"] = 8
+                        kwargs["retries"] = 1
+                    primary = create_provider(self.provider_name, **kwargs)
             elif self.provider_name == "ollama":
                 kwargs["base_url"] = base_url or os.getenv("OLLAMA_URL", "http://localhost:11434")
-            
-            self._provider = create_provider(self.provider_name, **kwargs)
+                primary = create_provider(self.provider_name, **kwargs)
+            else:
+                primary = create_provider(self.provider_name, **kwargs)
+        except Exception as e:
+            logger.warning(f"⚠️ 主 LLM 引擎初始化失败: {e}")
+
+        if self.fallback_provider_name:
+            try:
+                backup = create_provider(self.fallback_provider_name, model=self.fallback_model)
+            except Exception as e:
+                logger.warning(f"⚠️ 备选 LLM 引擎初始化失败: {e}")
+
+        if primary and backup:
+            self._provider = FallbackProvider([
+                (f"{self.provider_name}/{self.model}", primary),
+                (f"{self.fallback_provider_name}/{self.fallback_model}", backup),
+            ])
+            self._available = True
+            logger.info(
+                f"✅ LLM 引擎已就绪: provider={self.provider_name}, model={self.model} "
+                f"(备选: {self.fallback_provider_name}/{self.fallback_model})"
+            )
+        elif primary:
+            self._provider = primary
             self._available = True
             logger.info(f"✅ LLM 引擎已就绪: provider={self.provider_name}, model={self.model}")
-            
-        except Exception as e:
-            logger.warning(f"⚠️ LLM 引擎初始化失败: {e}，将使用关键词兜底")
+        elif backup:
+            self._provider = backup
+            self._available = True
+            logger.warning(
+                f"⚠️ 主模型不可用，仅启用备选 LLM 引擎: provider={self.fallback_provider_name}, model={self.fallback_model}"
+            )
+        else:
             self._available = False
+            logger.warning("⚠️ LLM 引擎均未就绪，将使用关键词兜底")
     
     async def generate(self, asr_text: str, *, allow_fallback=True, conversation=None) -> str:
         """根据 ASR 识别文本生成回复
@@ -433,7 +493,18 @@ class LLMReplyGenerator:
         else:
             system += ("这次没有点名。只有明显在回应或追问你上一条弹幕时，才输出[接话]加一句回复。"
                        "仅仅话题相似、复述弹幕或已转移话题都只输出[跳过]。")
-        reply = (await self._provider.generate(prompt, system_prompt=system)).strip()
+        if named and isinstance(self._provider, FallbackProvider):
+            def _valid_named(r: str) -> bool:
+                cleaned = _clean_spica_reply(r.strip())
+                return (
+                    bool(cleaned)
+                    and "跳过" not in cleaned
+                    and len(cleaned) <= 50
+                    and not (conversation and cleaned == conversation[-1][1])
+                )
+            reply = (await self._provider.generate(prompt, system_prompt=system, accept=_valid_named)).strip()
+        else:
+            reply = (await self._provider.generate(prompt, system_prompt=system)).strip()
         if not named and not reply.startswith("[接话]"):
             return ""
         reply = _clean_spica_reply(reply)
@@ -501,18 +572,20 @@ def create_engine_from_env() -> LLMReplyGenerator:
     """
     from dotenv import dotenv_values
     cfg = dotenv_values(Path(__file__).parent / ".env")
-    if cfg.get("LLM_PROVIDER") == "gemini_free":
-        return LLMReplyGenerator(provider="gemini_free", model=cfg.get("LLM_MODEL", ""))
-    provider = os.getenv("LLM_PROVIDER", "ollama").lower()
-    model = os.getenv("LLM_MODEL", "deepseek-r1:7b")
-    api_key = os.getenv("LLM_API_KEY", "")
-    base_url = os.getenv("LLM_BASE_URL", "")
+    provider = (cfg.get("LLM_PROVIDER") or os.getenv("LLM_PROVIDER", "ollama")).lower()
+    model = cfg.get("LLM_MODEL") or os.getenv("LLM_MODEL", "deepseek-r1:7b")
+    api_key = cfg.get("LLM_API_KEY") or os.getenv("LLM_API_KEY", "")
+    base_url = cfg.get("LLM_BASE_URL") or os.getenv("LLM_BASE_URL", "")
+    fallback_provider = (cfg.get("LLM_FALLBACK_PROVIDER") or os.getenv("LLM_FALLBACK_PROVIDER", "")).lower()
+    fallback_model = cfg.get("LLM_FALLBACK_MODEL") or os.getenv("LLM_FALLBACK_MODEL", "")
     
     return LLMReplyGenerator(
         provider=provider,
         model=model,
         api_key=api_key,
         base_url=base_url,
+        fallback_provider=fallback_provider,
+        fallback_model=fallback_model,
     )
 
 

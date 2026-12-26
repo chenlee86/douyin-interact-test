@@ -248,7 +248,7 @@ def normalize_call(text):
     import unicodedata
     return unicodedata.normalize("NFKC", text).lower().translate(str.maketrans("嗎還歡來","吗还欢来"))
 
-WAKE_NAME = (r"(?:[斯思司丝史施][\s·,，]*(?:[皮批匹比碧必派拍培贝][\s·,，]*[卡咖喀克加]|派克)"
+WAKE_NAME = (r"(?:[斯思司丝史施][\s·,，]*(?:[皮批匹比碧必派拍培贝迈][\s·,，]*[卡咖喀克加]|派克)"
              r"|(?<![a-z0-9_])(?:(?:hi|hey)[\s,，!！]*)?(?:" + r"[\s.·,，]*".join("spica") + r"|spika|spiker?|spider|spack(?:er|a)?|spag)(?![a-z0-9_]))")
 
 

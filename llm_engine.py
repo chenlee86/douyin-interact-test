@@ -246,6 +246,13 @@ def _clean_spica_reply(reply: str) -> str:
     reply = reply.removeprefix("[接话]").strip()
     reply = re.sub(r"^(?:(?:QIQI|期期|主播)[\s,，:：、!！~～]*)+", "", reply, flags=re.I).strip()
     reply = reply.replace("主播", "你")
+    if reply and "跳过" not in reply:
+        if reply.startswith("s"):
+            pass
+        elif re.match(r"^S(?![a-zA-Z])", reply):
+            reply = "s" + reply[1:]
+        else:
+            reply = "s" + reply
     return reply
 
 

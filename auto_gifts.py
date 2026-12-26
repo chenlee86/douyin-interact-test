@@ -19,6 +19,13 @@ DAILY_LIMIT = 10000
 HEART_GAP = 60
 BLOCKS = ("加入粉丝团","开通粉丝团","自动续费","自动点亮","直播已结束","已下播","余额不足",
           "请先登录","安全验证","确认支付","确认赠送","支付密码","钻石不足","请充值")
+RETRYABLE_PREFIXES = (
+    "无法确认礼物分类",
+    "礼物卡片不唯一",
+    "礼物名称或价格不符",
+    "卡片或房间已变化",
+    "送礼前状态发生变化",
+)
 
 
 def permitted(chat, room, kind):
@@ -109,7 +116,7 @@ async def safe_room(chat, room, kind):
     return await page.evaluate("Array.from(document.querySelectorAll('video')).some(v=>!v.paused && v.readyState>=2)")
 
 
-async def submit(chat, room, kind, *, approved_until=0):
+async def submit(chat, room, kind, *, approved_until=0, state=None):
     quoted = isinstance(kind, Gift)
     def expired():
         return quoted and kind.price > AUTO_MAX and time.monotonic() >= approved_until
@@ -152,8 +159,10 @@ async def submit(chat, room, kind, *, approved_until=0):
         await handle.click(trial=True, timeout=1800)
         if quoted:
             available = await balance(page)
-            if available is None or available < kind.price:
-                return "余额不足或无法读取，未赠送"
+            if available is None:
+                return "余额无法读取，未赠送"
+            if available < kind.price:
+                return f"钻石不足，还缺 {kind.price - available:,} 钻，未赠送"
         if not await safe_room(chat,room,kind):
             return "送礼前状态发生变化"
         snapshot = await handle.evaluate("""(btn, id)=>{
@@ -173,6 +182,8 @@ async def submit(chat, room, kind, *, approved_until=0):
             return "授权已过期，未赠送"
         if not budget(room,kind,reserve=True):
             return "已达限额或冷却中"
+        if state is not None:
+            state["reserved"] = True
         try:
             async with page.expect_response(receipt, timeout=5500) as event:
                 timeout = 1500
@@ -193,7 +204,31 @@ async def submit(chat, room, kind, *, approved_until=0):
 
 
 async def attempt(chat, room, kind, *, approved_until=0):
-    try:
-        return await asyncio.wait_for(submit(chat,room,kind,approved_until=approved_until),22)
-    except Exception as exc:
-        return f"未确认送出，不重试 ({type(exc).__name__})"
+    for turn in range(2):
+        state = {"reserved": False}
+        retry = False
+        try:
+            result = await asyncio.wait_for(
+                submit(chat, room, kind, approved_until=approved_until, state=state), 22
+            )
+            if not state["reserved"] and result.startswith(RETRYABLE_PREFIXES):
+                retry = True
+            elif not state["reserved"] and result != "平台返回成功" and turn == 1:
+                return f"{result}（已重试1次）"
+            else:
+                return result
+        except Exception as exc:
+            if state["reserved"]:
+                return "已预留，结果未确认，不重试"
+            is_timeout = isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or type(exc).__name__ == "TimeoutError"
+            if is_timeout:
+                result = f"未确认送出，不重试 ({type(exc).__name__})"
+                retry = True
+            else:
+                suffix = "（已重试1次）" if turn == 1 else ""
+                return f"未确认送出，不重试 ({type(exc).__name__}){suffix}"
+        if retry and turn == 0:
+            print(f"[{room}] 送礼前失败未扣钻（{result}），1 秒后自动重试一次", flush=True)
+            await asyncio.sleep(1.0)
+            continue
+        return f"{result}（已重试1次）"

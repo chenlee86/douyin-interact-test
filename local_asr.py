@@ -196,7 +196,7 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
                     print(label, "礼物口令未获双模型一致确认，跳过")
                 elif on_gift and loop.time()-started <= 20:
                     if isinstance(gift, gift_alert.Gift):
-                        if source == "dual" and isinstance(cloud_gift, (gift_alert.SuggestedGift, gift_alert.IndirectGift)):
+                        if source == "dual" and isinstance(cloud_gift, (*gift_alert.SUGGESTED_TYPES, gift_alert.IndirectGift)):
                             gift = cloud_gift
                         await on_gift(gift, source, wait_voice)
                     else:

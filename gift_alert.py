@@ -1,5 +1,7 @@
 """严格解析礼物口令，通知与实际赠送分离。"""
 import asyncio
+from collections import Counter
+from difflib import SequenceMatcher
 import os
 from typing import NamedTuple
 import re
@@ -11,7 +13,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from monitor.watch import cfg
 
 GIFTS = {"heart": "小心心", "badge": "粉丝团灯牌", "call": "为你打call"}
-GIFT_WORDS = ("暮光恋人", "闪耀星辰", "浪漫圣诞夜")
+GIFT_WORDS = ("暮光恋人", "闪耀星辰", "浪漫圣诞夜", "暮光星辰")
 MODES = {"gemini": "Gemini 实时转写", "local": "本地单模型", "online": "在线单模型", "dual": "双模型一致"}
 _next_alert = {}
 
@@ -67,8 +69,15 @@ class HallGift(Gift):
     """A single item requested through the exhibition, gated by its latest status."""
 
 
-class SuggestedGift(HallGift):
-    """A phonetic or spelling suggestion always requires a spoken confirmation."""
+class SuggestedGift(Gift):
+    """A phonetic or fuzzy exhibition suggestion always requires a spoken confirmation."""
+
+
+class SuggestedHallGift(HallGift):
+    """A fuzzy exhibition suggestion gated by unlit status."""
+
+
+SUGGESTED_TYPES = (SuggestedGift, SuggestedHallGift)
 
 
 def exhibition_from(data):
@@ -118,28 +127,81 @@ def exhibition_quote(room, hall):
     return "\n".join(lines)
 
 
-def hall_match(name, catalog, hall):
+def _fuzzy_pinyin(text):
+    from pypinyin import lazy_pinyin
+    out = []
+    for syl in lazy_pinyin(text):
+        for old, new in (("zh", "z"), ("ch", "c"), ("sh", "s")):
+            if syl.startswith(old):
+                syl = new + syl[len(old):]
+                break
+        for old, new in (("ing", "in"), ("eng", "en"), ("ang", "an")):
+            if syl.endswith(old):
+                syl = syl[:-len(old)] + new
+                break
+        out.append(syl)
+    return out
+
+
+def _dice(a, b):
+    ca, cb = Counter(a), Counter(b)
+    total = sum(ca.values()) + sum(cb.values())
+    if not total:
+        return 0.0
+    return 2.0 * sum((ca & cb).values()) / total
+
+
+def _hall_similarity(name, target):
+    if {name, target} == {"小星星", "小心心"}:
+        return 0.0
+    py_a, py_b = _fuzzy_pinyin(name), _fuzzy_pinyin(target)
+    char_seq = SequenceMatcher(None, name, target).ratio()
+    char_bag = _dice(name, target)
+    py_seq = SequenceMatcher(None, "".join(py_a), "".join(py_b)).ratio()
+    py_bag = _dice(py_a, py_b)
+    score = max(char_seq, py_seq, 0.5 * char_bag + 0.5 * py_bag)
+    if len(name) == len(target):
+        score += 0.05
+    if min(len(name), len(target)) >= 2 and (name in target or target in name):
+        score += 0.08
+    return score
+
+
+def hall_match(name, catalog, hall, *, unlit_only=True):
     if not name:
         return "展馆未指定礼物"
     options = [g for g in hall if normalize(g.name) == name]
-    exact = bool(options)
-    if not options and (name.endswith(("吗", "么", "吧", "呢")) or re.match(r"[一二两三四五六七八九十0-9]+个", name)):
+    if options:
+        if len(options) != 1:
+            return "gift:" + name
+        gift = options[0]
+        if (unlit_only and hall[gift][0] is not False) or gift_options(catalog, gift.name) != {gift}:
+            return "gift:" + gift.name
+        return gift
+    if name.endswith(("吗", "么", "吧", "呢")) or re.match(r"[一二两三四五六七八九十0-9]+个", name):
         return "gift:" + name
-    if not options and not catalog.get(name) and re.fullmatch(r"[\u4e00-\u9fff]{2,16}", name):
-        from pypinyin import lazy_pinyin
-        sounds = lazy_pinyin(name)
+    if not catalog.get(name) and re.fullmatch(r"[\u4e00-\u9fff0-9a-z]{2,16}", name):
+        scored = []
         for gift in hall:
-            target = normalize(gift.name)
-            if len(name) != len(target):
+            if unlit_only and hall[gift][0] is not False:
                 continue
-            if lazy_pinyin(target) == sounds or (len(name) >= 3 and sum(a != b for a,b in zip(name,target)) == 1):
-                options.append(gift)
-    if len(options) != 1:
-        return "gift:" + name
-    gift = options[0]
-    if hall[gift][0] is not False or gift_options(catalog, gift.name) != {gift}:
-        return "gift:" + gift.name
-    return gift if exact else SuggestedGift(*gift)
+            if gift_options(catalog, gift.name) != {gift}:
+                continue
+            score = _hall_similarity(name, normalize(gift.name))
+            if score >= 0.62:
+                scored.append((score, gift))
+        if scored:
+            scored.sort(key=lambda item: item[0], reverse=True)
+            top_score = scored[0][0]
+            if len(scored) == 1 or top_score - scored[1][0] >= 0.05:
+                gift = scored[0][1]
+                return SuggestedHallGift(*gift) if unlit_only else SuggestedGift(*gift)
+            if not unlit_only:
+                tied = [g for s, g in scored if top_score - s < 0.05]
+                unlit_tied = [g for g in tied if hall[g][0] is False]
+                if len(unlit_tied) == 1:
+                    return SuggestedGift(*unlit_tied[0])
+    return "gift:" + name
 
 
 def normalize_command(text):
@@ -162,6 +224,10 @@ def match(text, catalog=None, hall=None):
             gift = next(iter(options))
             if gift.id > 0 and gift.price > 0:
                 return IndirectGift(*gift)
+        if not options and hall:
+            suggested = hall_match(name, catalog or {}, hall, unlit_only=False)
+            if isinstance(suggested, Gift):
+                return suggested
         if name in (catalog or {}) or name in GIFT_WORDS or indirect[1]:
             return "gift:" + name
         return None
@@ -171,7 +237,7 @@ def match(text, catalog=None, hall=None):
         r"展馆(?:里面|里)?(?:的)?|(?:礼物)?展馆(?:里面|里)?(?:还差|差|缺|还缺))"
         r"(?:[一1]?个)?(?:礼物)?(.*)", text)
     if exhibition:
-        return hall_match(exhibition[1], catalog or {}, hall or {})
+        return hall_match(exhibition[1], catalog or {}, hall or {}, unlit_only=True)
     if order and catalog:
         options = gift_options(catalog, order[1])
         if order[1] == PINNED_HEART.name and not options:
@@ -181,7 +247,7 @@ def match(text, catalog=None, hall=None):
             if gift.id > 0 and gift.price > 0:
                 return gift
         if not options and hall:
-            return hall_match(order[1], catalog, hall)
+            return hall_match(order[1], catalog, hall, unlit_only=False)
     if re.fullmatch(r"(?:hi|嗨)(?:spica|斯皮卡|斯派卡|斯派克)送我一?个礼物小心心", text):
         return "heart"
     if re.fullmatch(r"(?:spica|斯派克)(?:点|送)(?:一?个)?(?:粉丝团)?灯牌", text):
@@ -251,9 +317,9 @@ async def balance(page, *, alert_only=False):
 
 def voice_answer(text):
     text = normalize_command(text)
-    if re.search(r"不要|别送|算了|取消|不用送|不送|不确定", text):
+    if re.search(r"不要|别送|算了|取消|不用送|不送|不确定|不是|不对", text):
         return False
-    if re.fullmatch(r"(?:spica|斯皮卡|斯派卡|斯派克|思必卡)?(?:确定送吧|确认赠送|确定要送)", text):
+    if re.fullmatch(r"(?:spica|斯皮卡|斯派卡|斯派克|思必卡)?(?:确定送吧|确认赠送|确定要送|就是这个送吧|是这个送吧|对送吧)", text):
         return True
 
 
@@ -354,8 +420,19 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
             stop = ""
             if not isinstance(key, Gift) or not permitted(chat, room, key):
                 stop = "仅提醒，未送礼、未扣钻。"
-            elif available is None or available < key.price:
-                stop = "余额不足或无法确认，未赠送。"
+                if available is not None:
+                    if isinstance(key, Gift):
+                        price = key.price if key.price > 0 else None
+                    else:
+                        name = GIFTS.get(key, key.removeprefix("gift:"))
+                        prices = {g.price for g in gift_options(catalog, name) if g.price > 0}
+                        price = next(iter(prices)) if len(prices) == 1 else None
+                    if price and available < price:
+                        stop = f"钻石不足，还缺 {price - available:,} 钻。{stop}"
+            elif available is None:
+                stop = "余额无法确认，未赠送。"
+            elif available < key.price:
+                stop = f"钻石不足，还缺 {key.price - available:,} 钻，未赠送。"
             elif not budget(room, key):
                 stop = "超出每日预算或仍在冷却，未赠送。"
             if stop:
@@ -364,11 +441,11 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
                 return
 
             body += f"\n请求时今日剩余预算：{budget(room, key, remaining=True)} 钻"
-            needs_voice = isinstance(key, (SuggestedGift, IndirectGift)) and key.price > AUTO_MAX
+            needs_voice = isinstance(key, SUGGESTED_TYPES) or (isinstance(key, IndirectGift) and key.price > AUTO_MAX)
             if isinstance(key, IndirectGift):
                 body += "\n委婉索礼，需主播确认。" if needs_voice else "\n委婉索礼，3000 钻内免确认。"
-            elif isinstance(key, SuggestedGift):
-                body += "\n谐音或错字候选，需主播确认。" if needs_voice else "\n谐音或错字候选，3000 钻内免确认。"
+            elif isinstance(key, SUGGESTED_TYPES):
+                body += "\n展馆相近名称候选，需主播确认。"
             approval_text = "60 秒内本机点同意，或群创建者直接回复本条「同意」。回复「拒绝」可取消。"
             notice = approval_text if key.price > AUTO_MAX else "小额免确认，正在核对礼物。"
             if needs_voice:
@@ -382,7 +459,9 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
             deadline = 0
             channel = "小额免确认"
             if needs_voice:
-                question = f"送1个{key.name}，{key.price}钻，确定请说“确定送吧”"
+                question = (f"是不是展馆里的「{key.name}」？是的话说“确定送吧”"
+                            if isinstance(key, SUGGESTED_TYPES)
+                            else f"送1个{key.name}，{key.price}钻，确定请说“确定送吧”")
                 if not wait_voice or not await chat.send_message(question):
                     await status("确认弹幕未提交，未赠送。")
                     return

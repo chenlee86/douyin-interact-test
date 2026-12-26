@@ -31,7 +31,7 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Windows 控制台 UTF-8 兼容
@@ -241,13 +241,15 @@ def ffmpeg_audio(url: str) -> subprocess.Popen:
 LOCAL = os.getenv("ASR_BACKEND","cuda") == "cuda"
 AUTO_REPLY_ROOMS = frozenset()
 MAX_REPLY_AGE = 30.0
+FOLLOWUP_WINDOW = 30.0
+FOLLOWUP_MAX_SKIPS = 5
 
 def normalize_call(text):
     import unicodedata
     return unicodedata.normalize("NFKC", text).lower().translate(str.maketrans("嗎還歡來","吗还欢来"))
 
 WAKE_NAME = (r"(?:[斯思司丝史施][\s·,，]*(?:[皮批匹比碧必派拍培贝][\s·,，]*[卡咖喀克加]|派克)"
-             r"|(?<![a-z0-9_])(?:hi[\s,，!！]*)?(?:" + r"[\s.·,，]*".join("spica") + r"|spika|spiker?|spider)(?![a-z0-9_]))")
+             r"|(?<![a-z0-9_])(?:(?:hi|hey)[\s,，!！]*)?(?:" + r"[\s.·,，]*".join("spica") + r"|spika|spiker?|spider|spack(?:er|a)?|spag)(?![a-z0-9_]))")
 
 
 def wake_candidate(text):
@@ -260,6 +262,16 @@ def wake_prompt(text):
 
 
 GREETING = "HI,我是SPICA，可以使用HI SPICA+内容和我聊天"
+CHRISTMAS_GREETING = "圣诞快乐！HI,我是SPICA，可以使用HI SPICA+内容和我聊天"
+CHRISTMAS_DATES = {(2026, 12, 24), (2026, 12, 25)}
+
+
+def current_greeting(now=None):
+    if now is None:
+        now = datetime.now(timezone(timedelta(hours=8)))
+    if (now.year, now.month, now.day) in CHRISTMAS_DATES:
+        return CHRISTMAS_GREETING
+    return GREETING
 
 
 TRANSCRIPT_DIR = Path(__file__).resolve().parent / "logs" / "transcripts"
@@ -305,8 +317,9 @@ async def announce(room_id, chat):
                 print(channel, "通知失败")
     async def greet():
         if chat.send_confirmed and claim("greeting"):
-            ok = await chat.send_message(GREETING)
-            log_transcript(room_id, "已按回车" if ok else "未提交", "SPICA", GREETING)
+            greeting = current_greeting()
+            ok = await chat.send_message(greeting)
+            log_transcript(room_id, "已按回车" if ok else "未提交", "SPICA", greeting)
             print("欢迎语已提交" if ok else "欢迎语未提交，本场不重复尝试")
         if chat.send_confirmed and os.getenv("AUTO_BADGE","false")=="true" and claim("badge"):
             from auto_gifts import attempt
@@ -571,11 +584,22 @@ async def _run_once(room_id: str, chat, llm_engine=None):
         raise ConnectionError("未开播")
     print(f"\n[{room_id}] 已获取流，主播 {info['anchor']}")
 
-    # 只保留本次直播流中已按回车的对话，跳过或发送失败就结束续聊。
+    # 保留本次直播流中已按回车的对话，回复后在时间窗口内允许少量过渡碎句跳过后继续接话。
     conversation = []
+    followup_until = 0.0
+    followup_skips = 0
+
+    def clear_followup():
+        nonlocal conversation, followup_until, followup_skips
+        conversation = []
+        followup_until = 0.0
+        followup_skips = 0
+
+    def has_followup():
+        return bool(conversation) and time.monotonic() < followup_until and followup_skips < FOLLOWUP_MAX_SKIPS
 
     def candidate(text):
-        return wake_candidate(text) or ("followup" if conversation else None)
+        return wake_candidate(text) or ("followup" if has_followup() else None)
 
     async def push_dialogue(kind, heard_at, text, reply="", status="未回复"):
         from monitor.watch import notify
@@ -592,12 +616,13 @@ async def _run_once(room_id: str, chat, llm_engine=None):
         asyncio.get_running_loop().run_in_executor(None, notify, "Telegram", title, body, url)
 
     async def handle(txt):
-        nonlocal conversation
+        nonlocal conversation, followup_until, followup_skips
         kind = candidate(txt)
         if not kind:
             return
-        previous, conversation = conversation, []
+        previous = conversation if (kind == "followup" or has_followup()) else []
         if voice_notify.is_request(txt):
+            clear_followup()
             live = (room_id in ROOMS and room_id in AUTO_REPLY_ROOMS
                     and getattr(chat,"send_confirmed",False)
                     and chat.page.url.split("?")[0].rstrip("/")=="https://live.douyin.com/"+room_id
@@ -611,6 +636,7 @@ async def _run_once(room_id: str, chat, llm_engine=None):
 
         prompt = wake_prompt(txt)
         if re.search(r"SPICA[\s,、。.!！]*(?:送我|给我送)[一1]?个", prompt):
+            clear_followup()
             status = "索礼语句未完整匹配，未送礼、未回复"
             print(f"[{room_id}] {status}")
             await push_dialogue(kind, heard_at, txt, status=status)
@@ -623,12 +649,20 @@ async def _run_once(room_id: str, chat, llm_engine=None):
                           re.search(r"跳过|https?://|www\.|[\r\n]|[0-9]{7,}|无法回答这个问题",reply,re.I)):
                 print("跳过过期或不合适的候选")
                 if kind == "exact":
+                    clear_followup()
                     await push_dialogue(kind, heard_at, txt)
+                else:
+                    followup_skips += 1
+                    if not has_followup():
+                        clear_followup()
                 return
             if reply:
                 source = "LLM"
 
         if not reply and kind == "followup":
+            followup_skips += 1
+            if not has_followup():
+                clear_followup()
             return
         # LLM 未生成 → 关键词兜底
         if not reply:
@@ -648,6 +682,7 @@ async def _run_once(room_id: str, chat, llm_engine=None):
         status = "未回复"
         if reply:
             if not chat or not getattr(chat,"send_confirmed",False) or room_id not in AUTO_REPLY_ROOMS or source != "LLM" or os.getenv("DRY_RUN","true").lower() != "false":
+                clear_followup()
                 print(f"[{room_id}][仅预览] {reply}")
                 log_transcript(room_id, "仅预览", "SPICA", reply)
             else:
@@ -660,13 +695,19 @@ async def _run_once(room_id: str, chat, llm_engine=None):
                     if detail:
                         status = f"已按回车，{detail}" if submitted else detail
                     if not submitted:
+                        clear_followup()
                         print("本次未提交，不自动重发")
                     else:
                         conversation = (previous + [(prompt, reply)])[-llm_engine.context_size:]
+                        followup_until = time.monotonic() + FOLLOWUP_WINDOW
+                        followup_skips = 0
                 except Exception as e:
+                    clear_followup()
                     status = "提交异常"
                     log_transcript(room_id, status, "SPICA", reply)
                     print(f"  ⚠️ 弹幕发送异常: {e}")
+        else:
+            clear_followup()
         await push_dialogue(kind, heard_at, txt, reply if source == "LLM" else "", status)
 
     if LOCAL:

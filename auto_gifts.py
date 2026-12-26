@@ -72,12 +72,22 @@ def budget(room, kind, *, reserve=False, remaining=False):
 
 
 def label_ok(kind, label):
-    text = re.sub(r"\s+","",label)
+    raw = label or ""
+    text = re.sub(r"\s+", "", raw)
     if isinstance(kind, Gift):
         price = f"{kind.price}钻"
-        name = re.sub(r"\s+", "", kind.name)
-        return text in (f"{price}{name}赠送", f"{price}{name}{price}赠送")
-    return any(text in (f"1钻{name}赠送",f"1钻{name}1钻赠送") for name in NAMES[kind])
+        names = (re.sub(r"\s+", "", kind.name),)
+    else:
+        price = "1钻"
+        names = NAMES[kind]
+    prices = [re.sub(r"\s+", "", p) for p in re.findall(r"\d+\s*钻", raw)]
+    return (
+        bool(prices)
+        and set(prices) == {price}
+        and text.endswith("赠送")
+        and any(n in text for n in names)
+        and len(text) <= max(len(n) for n in names) + 24
+    )
 
 
 async def safe_room(chat, room, kind):
@@ -133,8 +143,10 @@ async def submit(chat, room, kind, *, approved_until=0):
             return "礼物卡片不唯一"
         await card.hover(timeout=2500)
         await asyncio.sleep(.8)
-        if not label_ok(kind,await card.inner_text(timeout=1800)):
-            return "礼物名称或价格不符"
+        card_text = await card.inner_text(timeout=1800)
+        if not label_ok(kind, card_text):
+            preview = re.sub(r"\s+", "", card_text)[:30]
+            return f"礼物名称或价格不符（{preview}）"
         button = card.locator('[data-e2e="gift-btn"]:visible').filter(has_text=re.compile("^赠送$"))
         handle = await button.element_handle(timeout=1800)
         await handle.click(trial=True, timeout=1800)
@@ -150,7 +162,7 @@ async def submit(chat, room, kind, *, approved_until=0):
                c.querySelector('input,select,[role=spinbutton],[contenteditable=true]') ||
                document.querySelector('[role=dialog] [data-e2e=gift-btn]')) return null;
             if(id && (!c.classList.contains('id-'+id) || c.querySelector('[contenteditable=true], [aria-haspopup]'))) return null;
-            return c.textContent;
+            return c.innerText;
         }""", kind.id if quoted else None)
         if not snapshot or not label_ok(kind,snapshot) or not permitted(chat,room,kind):
             return "卡片或房间已变化"

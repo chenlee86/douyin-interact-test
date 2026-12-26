@@ -364,11 +364,11 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
                 return
 
             body += f"\n请求时今日剩余预算：{budget(room, key, remaining=True)} 钻"
-            needs_voice = isinstance(key, (SuggestedGift, IndirectGift))
+            needs_voice = isinstance(key, (SuggestedGift, IndirectGift)) and key.price > AUTO_MAX
             if isinstance(key, IndirectGift):
-                body += "\n委婉索礼，需主播确认。"
+                body += "\n委婉索礼，需主播确认。" if needs_voice else "\n委婉索礼，3000 钻内免确认。"
             elif isinstance(key, SuggestedGift):
-                body += "\n谐音或错字候选，需主播确认。"
+                body += "\n谐音或错字候选，需主播确认。" if needs_voice else "\n谐音或错字候选，3000 钻内免确认。"
             approval_text = "60 秒内本机点同意，或群创建者直接回复本条「同意」。回复「拒绝」可取消。"
             notice = approval_text if key.price > AUTO_MAX else "小额免确认，正在核对礼物。"
             if needs_voice:
@@ -382,7 +382,7 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
             deadline = 0
             channel = "小额免确认"
             if needs_voice:
-                question = f"QIQI，送1个{key.name}，{key.price}钻，确定请说“确定送吧”"
+                question = f"送1个{key.name}，{key.price}钻，确定请说“确定送吧”"
                 if not wait_voice or not await chat.send_message(question):
                     await status("确认弹幕未提交，未赠送。")
                     return
@@ -411,8 +411,8 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
             await status(channel + "\n" + result + f"\n今日剩余预算：{budget(room, key, remaining=True)} 钻")
             if permitted(chat, room, key):
                 if result == "平台返回成功":
-                    await chat.send_message(f"QIQI，{key.name}送到啦，宠你一次～")
+                    await chat.send_message(f"{key.name}送到啦～")
                 else:
-                    await chat.send_message("QIQI，这次没确认送出，就不重复送啦。")
+                    await chat.send_message("这次没确认送出，先不重复送啦")
     except Exception as exc:
         print("礼物通知或处理异常，不重试", type(exc).__name__)

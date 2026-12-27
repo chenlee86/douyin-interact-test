@@ -132,6 +132,8 @@ class DouyinChat:
         self.audio_url = None
         self.gift_catalog = {}
         self.gift_exhibition = {}
+        self.self_nickname = ""
+        self.chat_listener = None
 
         def clear_gifts(frame):
             if frame == page.main_frame:
@@ -146,6 +148,28 @@ class DouyinChat:
                     (u.hostname or "").endswith(".douyincdn.com") and u.path.endswith(".flv")
                     and getattr(self,"room_path",None) == urlsplit(self._page.url).path):
                 self.audio_url = response.url
+            if (response.ok and u.scheme == "https" and (u.hostname or "").endswith(".douyin.com")
+                    and u.path in ("/webcast/user/me/", "/passport/web/account/info/")):
+                try:
+                    obj = await response.json()
+                    data = obj.get("data") if isinstance(obj, dict) else None
+                    if isinstance(data, dict):
+                        nick = (data.get("nickname") or data.get("screen_name") or "").strip()
+                        if nick:
+                            self.self_nickname = nick
+                except Exception:
+                    pass
+            if (response.ok and u.scheme == "https" and u.hostname == "live.douyin.com"
+                    and u.path == "/webcast/im/fetch/"):
+                listener = self.chat_listener
+                if listener and self._page == page and urlsplit(page.url).path == getattr(self, "room_path", None):
+                    try:
+                        from chat_gifts import extract_chat_events
+                        raw = await response.body()
+                        for ev in extract_chat_events(raw, from_push_frame=False):
+                            listener(ev, source="http")
+                    except Exception:
+                        pass
             if (response.ok and u.scheme == "https" and u.hostname == "live.douyin.com"
                     and u.path in ("/webcast/gift/list/", "/webcast/gift/exhibition/home/")):
                 from gift_alert import catalog_from, exhibition_from, exhibition_quote
@@ -169,7 +193,39 @@ class DouyinChat:
                     print(f"当前直播间已读取 {len(catalog)} 个礼物名称", flush=True)
                 except Exception as exc:
                     print("礼物列表读取失败", type(exc).__name__)
+        seen_ws = set()
+
+        def on_ws(ws):
+            from urllib.parse import urlsplit
+            raw_url = ws.url or ""
+            if "im/push" not in raw_url and "webcast" not in raw_url:
+                return
+            wu = urlsplit(raw_url)
+            endpoint = f"{wu.hostname or ''}{wu.path}"
+            if endpoint and endpoint not in seen_ws and self.chat_listener:
+                seen_ws.add(endpoint)
+                try:
+                    from chat_gifts import log_chat_gift
+                    room = (getattr(self, "room_path", "") or "").strip("/") or "-"
+                    log_chat_gift(room, f"已捕获 WebSocket 连接：{endpoint}")
+                except Exception:
+                    pass
+
+            def on_frame(payload):
+                listener = self.chat_listener
+                if not listener or not isinstance(payload, (bytes, bytearray)):
+                    return
+                if self._page != page or urlsplit(page.url).path != getattr(self, "room_path", None):
+                    return
+                try:
+                    from chat_gifts import extract_chat_events
+                    for ev in extract_chat_events(bytes(payload), from_push_frame=True):
+                        listener(ev, source="ws")
+                except Exception:
+                    pass
+            ws.on("framereceived", on_frame)
         self._page.on("response", observe)
+        self._page.on("websocket", on_ws)
         self._page.on("console", lambda msg: logger.debug(f"[浏览器] {msg.text}"))
 
         logger.info(f"✅ 浏览器已启动 (user_data: {self.user_data_dir})")

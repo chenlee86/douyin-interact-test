@@ -432,6 +432,7 @@ import verification
 import voice_notify
 from standby import Standby
 from telegram_chat import TelegramInbox
+from chat_gifts import ChatGiftBridge, log_chat_gift
 
 SHOW_ON_START = False
 
@@ -522,10 +523,17 @@ async def run_both(targets=ROOMS):
                     if not chat.audio_url:
                         await asyncio.sleep(3)
                     chat.inbox = TelegramInbox(room_id, chat) if chat.send_confirmed else None
+                    chat_bridge = ChatGiftBridge(room_id, chat) if (chat.send_confirmed and room_id in AUTO_REPLY_ROOMS) else None
+                    if chat_bridge and chat_bridge.enabled:
+                        chat.chat_listener = chat_bridge.on_event
+                        allow_desc = ", ".join(sorted(chat_bridge.allowed["display_ids"])) or "UID/SEC_UID"
+                        log_chat_gift(room_id, f"公屏 @送礼监听已启用（允许抖音号: {allow_desc}，昵称={chat.self_nickname or '待读取'}）")
                     task = asyncio.create_task(_run_once(room_id,chat,engines.get(room_id)))
                     tasks = [task]
                     if chat.inbox:
                         tasks.append(asyncio.create_task(chat.inbox.run()))
+                    if chat_bridge and chat_bridge.enabled:
+                        tasks.append(asyncio.create_task(chat_bridge.run()))
                     try:
                         while not task.done():
                             done,_ = await asyncio.wait({task},timeout=2)
@@ -538,9 +546,12 @@ async def run_both(targets=ROOMS):
                             await task
                     finally:
                         chat.send_confirmed = False
+                        chat.chat_listener = None
                         for pending in tasks:
                             pending.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
+                        if chat_bridge:
+                            await chat_bridge.close()
                         chat.inbox = None
                 except Exception as error:
                     if chat.page.is_closed():

@@ -1,0 +1,236 @@
+import asyncio
+import gzip
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import chat_gifts
+from chat_gifts import (
+    ChatEvent,
+    ChatGiftBridge,
+    extract_chat_events,
+    log_chat_gift,
+    parse_chat_gift,
+    sender_authorized,
+)
+from gift_alert import Gift, HallGift, PINNED_HEART
+
+
+def _varint(val: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = val & 0x7F
+        val >>= 7
+        if val:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _field_varint(fn: int, val: int) -> bytes:
+    return _varint((fn << 3) | 0) + _varint(val)
+
+
+def _field_bytes(fn: int, data: bytes) -> bytes:
+    return _varint((fn << 3) | 2) + _varint(len(data)) + data
+
+
+def _field_str(fn: int, text: str) -> bytes:
+    return _field_bytes(fn, text.encode("utf-8"))
+
+
+def _build_response(
+    *,
+    content: str,
+    display_id: str = "chenli3002",
+    nickname: str = "小号",
+    uid: int = 987654321,
+    short_id: int = 123456,
+    sec_uid: str = "MS4wLjABAAAA_test_sec",
+    msg_id: int = 777001,
+    use_gzip: bool = True,
+    wrap_push_frame: bool = True,
+) -> bytes:
+    user = (
+        _field_varint(1, uid)
+        + _field_varint(2, short_id)
+        + _field_str(3, nickname)
+        + _field_str(38, display_id)
+        + _field_str(46, sec_uid)
+        + _field_str(1028, str(uid))
+    )
+    common = _field_varint(2, msg_id)
+    chat_msg = _field_bytes(1, common) + _field_bytes(2, user) + _field_str(3, content)
+    message = _field_str(1, "WebcastChatMessage") + _field_bytes(2, chat_msg) + _field_varint(3, msg_id)
+    response = _field_bytes(1, message)
+    if use_gzip:
+        response = gzip.compress(response)
+    if wrap_push_frame:
+        return _field_bytes(8, response)
+    return response
+
+
+class TestChatGifts(unittest.TestCase):
+    def setUp(self):
+        self.catalog = {
+            "小心心": {PINNED_HEART, Gift("小心心", 15012, 10)},
+            "棒棒糖": {Gift("棒棒糖", 1001, 9)},
+            "暮光星辰": {Gift("暮光星辰", 2001, 199)},
+            "暮光恋人": {Gift("暮光恋人", 3001, 520)},
+            "浪漫圣诞夜": {Gift("浪漫圣诞夜", 4001, 3001)},
+        }
+        self.hall = {
+            HallGift("暮光恋人", 3001, 520): (False, 0, 1),
+            HallGift("暮光星辰", 2001, 199): (True, 1, 1),
+        }
+
+    def test_extract_push_frame_and_fetch(self):
+        push_raw = _build_response(content="@机器人 送小心心", use_gzip=True, wrap_push_frame=True)
+        events = extract_chat_events(push_raw, from_push_frame=True)
+        self.assertEqual(len(events), 1)
+        ev = events[0]
+        self.assertEqual(ev.msg_id, "777001")
+        self.assertEqual(ev.uid, "987654321")
+        self.assertEqual(ev.short_id, "123456")
+        self.assertEqual(ev.display_id, "chenli3002")
+        self.assertEqual(ev.sec_uid, "MS4wLjABAAAA_test_sec")
+        self.assertEqual(ev.nickname, "小号")
+        self.assertEqual(ev.content, "@机器人 送小心心")
+
+        fetch_raw = _build_response(content="@SPICA 暮光星辰", use_gzip=False, wrap_push_frame=False)
+        events2 = extract_chat_events(fetch_raw, from_push_frame=False)
+        self.assertEqual(len(events2), 1)
+        self.assertEqual(events2[0].content, "@SPICA 暮光星辰")
+
+    def test_extract_handles_corrupt_bytes(self):
+        self.assertEqual(extract_chat_events(b"\xff\xff\x00", from_push_frame=True), [])
+        self.assertEqual(extract_chat_events(b"", from_push_frame=False), [])
+
+    def test_anti_spoofing_never_matches_nickname(self):
+        allow = {
+            "display_ids": frozenset({"chenli3002"}),
+            "uids": frozenset({"999"}),
+            "sec_uids": frozenset({"SEC_OK"}),
+        }
+        spoof_other = ChatEvent("1", "111", "222", "other123", "SEC_NO", "chenli3002", "@机器人 送小心心")
+        self.assertEqual(sender_authorized(spoof_other, allow), "")
+
+        spoof_empty = ChatEvent("2", "111", "222", "", "SEC_NO", "chenli3002", "@机器人 送小心心")
+        self.assertEqual(sender_authorized(spoof_empty, allow), "")
+
+        real = ChatEvent("3", "111", "222", "ChenLi3002", "SEC_NO", "别的昵称", "@机器人 送小心心")
+        self.assertEqual(sender_authorized(real, allow), "@ChenLi3002")
+
+        by_sec = ChatEvent("4", "111", "222", "", "SEC_OK", "随便", "@机器人 送小心心")
+        self.assertTrue(sender_authorized(by_sec, allow))
+
+        by_uid = ChatEvent("5", "999", "222", "", "SEC_NO", "随便", "@机器人 送小心心")
+        self.assertEqual(sender_authorized(by_uid, allow), "999")
+
+    def test_parse_chat_gift_commands(self):
+        self.assertEqual(
+            parse_chat_gift("@机器人 送小心心", self.catalog, self.hall),
+            PINNED_HEART,
+        )
+        self.assertEqual(
+            parse_chat_gift("@  送 棒棒糖", self.catalog, self.hall),
+            Gift("棒棒糖", 1001, 9),
+        )
+        self.assertEqual(
+            parse_chat_gift("@任意机器人昵称 送 棒棒糖", self.catalog, self.hall, self_nickname=""),
+            Gift("棒棒糖", 1001, 9),
+        )
+        self.assertIsNone(parse_chat_gift("@任意别人 棒棒糖", self.catalog, self.hall, self_nickname=""))
+        self.assertIsNone(parse_chat_gift("@任意别人 你好", self.catalog, self.hall, self_nickname=""))
+        self.assertEqual(
+            parse_chat_gift("@SPICA 送我一个暮光星辰", self.catalog, self.hall),
+            Gift("暮光星辰", 2001, 199),
+        )
+        self.assertEqual(
+            parse_chat_gift("@机器人 暮光星辰", self.catalog, self.hall),
+            Gift("暮光星辰", 2001, 199),
+        )
+        self.assertEqual(
+            parse_chat_gift("@我的自定义昵称 送小心心", self.catalog, self.hall, self_nickname="我的自定义昵称"),
+            PINNED_HEART,
+        )
+        # After sender_authorized() succeeds, any @<handle> + explicit gift verb matches.
+        self.assertEqual(parse_chat_gift("@别人 送小心心", self.catalog, self.hall), PINNED_HEART)
+        self.assertIsNone(parse_chat_gift("@机器人 别送小心心", self.catalog, self.hall))
+        self.assertIsNone(parse_chat_gift("@机器人 你好", self.catalog, self.hall))
+
+        multi = parse_chat_gift("@机器人 送十个小心心", self.catalog, self.hall)
+        self.assertIsInstance(multi, str)
+        self.assertTrue(multi.startswith("multi:"))
+
+        multi_num = parse_chat_gift("@机器人 送2个小心心", self.catalog, self.hall)
+        self.assertIsInstance(multi_num, str)
+        self.assertTrue(multi_num.startswith("multi:"))
+
+        hall_unlit = parse_chat_gift("@机器人 展馆 暮光恋人", self.catalog, self.hall)
+        self.assertIsInstance(hall_unlit, HallGift)
+        self.assertEqual(hall_unlit.name, "暮光恋人")
+
+        hall_lit = parse_chat_gift("@机器人 展馆 暮光星辰", self.catalog, self.hall)
+        self.assertEqual(hall_lit, "gift:暮光星辰")
+
+        hall_fuzzy = parse_chat_gift("@机器人 展馆 暮光恋仁", self.catalog, self.hall)
+        self.assertEqual(hall_fuzzy, "gift:暮光恋仁")
+
+        unknown = parse_chat_gift("@机器人 送不存在的礼物", self.catalog, self.hall)
+        self.assertEqual(unknown, "gift:不存在的礼物")
+
+        self.assertEqual(parse_chat_gift("@机器人 点灯牌", self.catalog, self.hall), "badge")
+
+    def test_bridge_grace_period_dedup_and_log(self):
+        class DummyPage:
+            url = "https://live.douyin.com/41936537131"
+
+        class DummyChat:
+            page = DummyPage()
+            send_confirmed = True
+            self_nickname = ""
+            gift_catalog = self.catalog
+            gift_exhibition = self.hall
+
+        async def scenario():
+            with tempfile.TemporaryDirectory() as td:
+                tmp_log = Path(td) / "chat-gifts.log"
+                with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
+                     patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002", "DRY_RUN": "false"}), \
+                     patch.object(chat_gifts.gift_alert, "notify", new_callable=AsyncMock) as mock_notify, \
+                     patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
+                    bridge = ChatGiftBridge("41936537131", DummyChat())
+                    self.assertTrue(bridge.enabled)
+                    ev_early = ChatEvent("m0", "1", "2", "chenli3002", "", "小号", "@  送 棒棒糖")
+                    bridge.on_event(ev_early, source="ws")
+                    await asyncio.sleep(0)
+                    self.assertEqual(mock_notify.call_count, 0)
+
+                    bridge.ready_at = 0
+                    ev_spoof = ChatEvent("m1", "1", "2", "fake", "", "chenli3002", "@  送 棒棒糖")
+                    bridge.on_event(ev_spoof, source="ws")
+                    ev_ok = ChatEvent("m2", "1", "2", "chenli3002", "", "小号", "@  送 棒棒糖")
+                    bridge.on_event(ev_ok, source="ws")
+                    bridge.on_event(ev_ok, source="fiber")  # cross-source dedup
+                    await asyncio.sleep(0.05)
+                    self.assertEqual(mock_notify.call_count, 1)
+                    args, kwargs = mock_notify.call_args
+                    self.assertEqual(args, ("41936537131", Gift("棒棒糖", 1001, 9), "chat"))
+                    self.assertEqual(kwargs["sender_label"], "@chenli3002")
+                    self.assertIsNone(kwargs["wait_voice"])
+                    await bridge.close()
+                    text = tmp_log.read_text(encoding="utf-8")
+                    self.assertIn("source=ws", text)
+                    self.assertIn("source=fiber", text)
+                    self.assertIn("收到白名单消息 @chenli3002", text)
+                    self.assertIn("棒棒糖", text)
+
+        asyncio.run(scenario())
+
+
+if __name__ == "__main__":
+    unittest.main()

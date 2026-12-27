@@ -14,7 +14,7 @@ from monitor.watch import cfg
 
 GIFTS = {"heart": "小心心", "badge": "粉丝团灯牌", "call": "为你打call"}
 GIFT_WORDS = ("暮光恋人", "闪耀星辰", "浪漫圣诞夜", "暮光星辰")
-MODES = {"gemini": "Gemini 实时转写", "local": "本地单模型", "online": "在线单模型", "dual": "双模型一致"}
+MODES = {"gemini": "Gemini 实时转写", "local": "本地单模型", "online": "在线单模型", "dual": "双模型一致", "chat": "公屏指令"}
 _next_alert = {}
 
 
@@ -401,10 +401,12 @@ async def owner_approval(inbox, message_id, room, gift, available):
             await asyncio.gather(remote, return_exceptions=True)
 
 
-async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None):
+async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None, sender_label=""):
     from auto_gifts import attempt, budget, permitted
     item = describe(key, catalog)
     body = f"礼物请求 · {MODES[mode]}\n房间 {room}\n{item}"
+    if sender_label:
+        body += f"\n触发账号：{sender_label}"
     hall = getattr(chat, "gift_exhibition", {})
     entries = [(g, progress) for g, progress in hall.items() if
                (g == key if isinstance(key, Gift) else normalize(g.name) == normalize(key.removeprefix("gift:")))]

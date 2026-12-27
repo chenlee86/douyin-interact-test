@@ -81,6 +81,7 @@ class TestChatGifts(unittest.TestCase):
             "暮光星辰": {Gift("暮光星辰", 2001, 199)},
             "暮光恋人": {Gift("暮光恋人", 3001, 520)},
             "浪漫圣诞夜": {Gift("浪漫圣诞夜", 4001, 3001)},
+            "一杯奶茶": {Gift("一杯奶茶", 5001, 19)},
         }
         self.hall = {
             HallGift("暮光恋人", 3001, 520): (False, 0, 1),
@@ -184,6 +185,40 @@ class TestChatGifts(unittest.TestCase):
         self.assertEqual(unknown, "gift:不存在的礼物")
 
         self.assertEqual(parse_chat_gift("@机器人 点灯牌", self.catalog, self.hall), "badge")
+
+    def test_unit_classifiers_and_anti_overstrip(self):
+        for cmd in (
+            "@机器人 送个小心心",
+            "@Spica 送个小心心",
+            "@机器人 送颗小心心",
+            "@机器人 送一颗小心心",
+            "@机器人 送1个小心心",
+            "@机器人 送个礼物小心心",
+        ):
+            self.assertEqual(parse_chat_gift(cmd, self.catalog, self.hall), PINNED_HEART, cmd)
+
+        self.assertEqual(parse_chat_gift("@机器人 送个棒棒糖", self.catalog, self.hall), Gift("棒棒糖", 1001, 9))
+        self.assertEqual(parse_chat_gift("@机器人 来个棒棒糖", self.catalog, self.hall), Gift("棒棒糖", 1001, 9))
+
+        for cmd in ("@机器人 展馆还差个暮光恋人", "@机器人 点亮展馆里的一颗暮光恋人"):
+            res = parse_chat_gift(cmd, self.catalog, self.hall)
+            self.assertIsInstance(res, HallGift, cmd)
+            self.assertEqual(res.name, "暮光恋人")
+
+        self.assertEqual(parse_chat_gift("@机器人 送一杯奶茶", self.catalog, self.hall), Gift("一杯奶茶", 5001, 19))
+
+        for cmd in ("@机器人 送2颗小心心", "@机器人 送两瓶大啤酒"):
+            res = parse_chat_gift(cmd, self.catalog, self.hall)
+            self.assertIsInstance(res, str, cmd)
+            self.assertTrue(res.startswith("multi:"), cmd)
+
+        self.assertEqual(parse_chat_gift("@机器人 送个不存在的礼物", self.catalog, self.hall), "gift:不存在的礼物")
+
+        # Voice gift_alert.match regression checks
+        self.assertEqual(chat_gifts.gift_alert.match("SPICA送个小心心", self.catalog, self.hall), PINNED_HEART)
+        self.assertEqual(chat_gifts.gift_alert.match("嗨SPICA送我颗小心心", self.catalog, self.hall), PINNED_HEART)
+        self.assertEqual(chat_gifts.gift_alert.match("SPICA送一颗小心心", self.catalog, self.hall), PINNED_HEART)
+        self.assertIsNone(chat_gifts.gift_alert.match("SPICA送你回家", self.catalog, self.hall))
 
     def test_bridge_grace_period_dedup_and_log(self):
         class DummyPage:

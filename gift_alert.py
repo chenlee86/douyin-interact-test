@@ -179,7 +179,7 @@ def hall_match(name, catalog, hall, *, unlit_only=True):
         if (unlit_only and hall[gift][0] is not False) or gift_options(catalog, gift.name) != {gift}:
             return "gift:" + gift.name
         return gift
-    if name.endswith(("吗", "么", "吧", "呢")) or re.match(r"[一二两三四五六七八九十0-9]+个", name):
+    if name.endswith(("吗", "么", "吧", "呢")) or re.match(r"[一二两三四五六七八九十0-9]+" + _GIFT_UNIT, name):
         return "gift:" + name
     if not catalog.get(name) and re.fullmatch(r"[\u4e00-\u9fff0-9a-z]{2,16}", name):
         scored = []
@@ -210,12 +210,13 @@ def normalize_command(text):
 
 
 _GIFT_CALL = r"(?:hi|嗨)?(?:spica|斯皮卡|斯派卡|斯派克|斯迈克|思必卡)"
+_GIFT_UNIT = r"[个颗件朵根瓶杯只张份]"
 _GIFT_STEM_RE = re.compile(
     _GIFT_CALL
     + r"(?:"
-    + r"(?:送我|给我送)[一1]?个(?:礼物)?"
-    + r"|(?:请)?(?:(?:送我|给我送|帮我点亮|给我点亮|点亮)(?:[一1]?个)?(?:礼物)?展馆(?:里面|里)?(?:的)?|(?:礼物)?展馆(?:里面|里)?(?:还差|差|缺|还缺))(?:[一1]?个)?(?:礼物)?"
-    + r"|(?:(?:你)?(?:能不能|可以|能)(?:带我看(?:看)?|让我(?:看看|见识一下))|我想(?:看看|要))(?:[一1]?个)?(?:礼物)?"
+    + r"(?:送我|给我送|送)[一1]?" + _GIFT_UNIT + r"(?:礼物)?"
+    + r"|(?:请)?(?:(?:送我|给我送|帮我点亮|给我点亮|点亮)(?:[一1]?" + _GIFT_UNIT + r")?(?:礼物)?展馆(?:里面|里)?(?:的)?|(?:礼物)?展馆(?:里面|里)?(?:还差|差|缺|还缺))(?:[一1]?" + _GIFT_UNIT + r")?(?:礼物)?"
+    + r"|(?:(?:你)?(?:能不能|可以|能)(?:带我看(?:看)?|让我(?:看看|见识一下))|我想(?:看看|要))(?:[一1]?" + _GIFT_UNIT + r")?(?:礼物)?"
     + r")$"
 )
 
@@ -236,7 +237,7 @@ def match(text, catalog=None, hall=None):
     call = _GIFT_CALL
     indirect = re.fullmatch(
         call + r"(?:(?:你)?(?:能不能|可以|能)(?:带我看(?:看)?|让我(?:看看|见识一下))|我想(?:看看|要))"
-        r"(?:[一1]?个)?(礼物)?(.+?)(?:吗|嘛|吧|呢)?[?]?", text)
+        r"(?:[一1]?" + _GIFT_UNIT + r")?(礼物)?(.+?)(?:吗|嘛|吧|呢)?[?]?", text)
     if indirect:
         name = indirect[2]
         options = gift_options(catalog or {}, name)
@@ -251,11 +252,11 @@ def match(text, catalog=None, hall=None):
         if name in (catalog or {}) or name in GIFT_WORDS or indirect[1]:
             return "gift:" + name
         return None
-    order = re.fullmatch(call + r"(?:送我|给我送)[一1]?个(?:礼物)?(.+)", text)
+    order = re.fullmatch(call + r"(?:送我|给我送|送)[一1]?" + _GIFT_UNIT + r"(?:礼物)?(.+)", text)
     exhibition = re.fullmatch(
-        call + r"(?:请)?(?:(?:送我|给我送|帮我点亮|给我点亮|点亮)(?:[一1]?个)?(?:礼物)?"
+        call + r"(?:请)?(?:(?:送我|给我送|帮我点亮|给我点亮|点亮)(?:[一1]?" + _GIFT_UNIT + r")?(?:礼物)?"
         r"展馆(?:里面|里)?(?:的)?|(?:礼物)?展馆(?:里面|里)?(?:还差|差|缺|还缺))"
-        r"(?:[一1]?个)?(?:礼物)?(.*)", text)
+        r"(?:[一1]?" + _GIFT_UNIT + r")?(?:礼物)?(.*)", text)
     if exhibition:
         return hall_match(exhibition[1], catalog or {}, hall or {}, unlit_only=True)
     if order and catalog:
@@ -276,7 +277,7 @@ def match(text, catalog=None, hall=None):
         return "call"
     request = re.fullmatch(
         call + r"(?:能不能|可以|请)?"
-        r"(?:送我|给我送|给我来|来)(?:[一1]?个)?(礼物)?(.+?)[?]?", text)
+        r"(?:送我|给我送|送|给我来|来)(?:[一1]?" + _GIFT_UNIT + r")?(礼物)?(.+?)[?]?", text)
     if request:
         name = request[2]
         if name in GIFT_WORDS:

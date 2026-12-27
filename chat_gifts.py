@@ -24,17 +24,19 @@ DEFAULT_MENTIONS = (
 
 _CANCEL_RE = re.compile(r"不行|别送|不要送|不用送|算了|取消")
 _MULTI_RE = re.compile(
-    r"(?:[二两三四五六七八九十百千万]|[2-9]|[1-9]\d+)\s*(?:个|件|朵|根|次|发)|[x×*]\s*(?:[2-9]|[1-9]\d+)",
+    r"(?:[二两三四五六七八九十百千万]|[2-9]|[1-9]\d+)\s*(?:个|件|颗|朵|根|瓶|杯|只|张|份|次|发)|[x×*]\s*(?:[2-9]|[1-9]\d+)",
     re.I,
 )
+_UNIT_CLASS = r"[个件颗朵根瓶杯只张份]"
+_UNIT_PREFIX_RE = re.compile(r"^(?:[一1]?\s*" + _UNIT_CLASS + r")?\s*(?:礼物)?\s*")
 _EXHIBITION_RE = re.compile(
     r"(?:请)?(?:送礼|送我|给我送|送|帮我点亮|给我点亮|点亮)?\s*"
-    r"(?:[一1]个)?\s*(?:礼物)?展馆(?:里面|里)?(?:的|还差|差|缺|还缺)?\s*"
-    r"(?:[一1]个)?\s*(?:礼物)?\s*(.+)"
+    r"(?:[一1]?\s*" + _UNIT_CLASS + r")?\s*(?:礼物)?展馆(?:里面|里)?(?:的|还差|差|缺|还缺)?\s*"
+    r"(.+)"
 )
 _VERB_RE = re.compile(
     r"(?:请)?(?:送礼|送我|给我送|送|来|给我来|点亮|点)\s*[:：]?\s*"
-    r"(?:[一1]个)?\s*(?:礼物)?\s*(.+)"
+    r"(.+)"
 )
 _HINT_RE = re.compile(r"送|点亮|展馆|小心心|棒棒糖|星光|暮光")
 
@@ -350,12 +352,15 @@ def _parse_gift_body(remainder: str, catalog: dict, hall: dict, *, allow_bare: b
 
     exh = _EXHIBITION_RE.fullmatch(remainder)
     if exh:
-        name = normalize(exh.group(1))
+        raw_name = exh.group(1).strip()
+        stripped = _UNIT_PREFIX_RE.sub("", raw_name).strip()
+        for cand in dict.fromkeys(c for c in (normalize(raw_name), normalize(stripped)) if c):
+            res = hall_match(cand, catalog or {}, hall or {}, unlit_only=True)
+            if isinstance(res, HallGift) and not isinstance(res, SUGGESTED_TYPES):
+                return res
+        name = normalize(stripped or raw_name)
         if not name:
             return None
-        res = hall_match(name, catalog or {}, hall or {}, unlit_only=True)
-        if isinstance(res, HallGift) and not isinstance(res, SUGGESTED_TYPES):
-            return res
         return "gift:" + name
 
     verb = _VERB_RE.fullmatch(remainder)
@@ -366,7 +371,13 @@ def _parse_gift_body(remainder: str, catalog: dict, hall: dict, *, allow_bare: b
         exact = _exact_gift(raw_name, catalog)
         if exact is not None:
             return exact
-        return "gift:" + (normalize(raw_name) or raw_name[:24])
+        stripped = _UNIT_PREFIX_RE.sub("", raw_name).strip()
+        if stripped and stripped != raw_name:
+            exact = _exact_gift(stripped, catalog)
+            if exact is not None:
+                return exact
+        fallback = stripped or raw_name
+        return "gift:" + (normalize(fallback) or fallback[:24])
 
     if allow_bare:
         bare = re.sub(r"[?？!！。~～]+$", "", remainder).strip()

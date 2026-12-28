@@ -310,29 +310,41 @@ def describe(key, catalog):
 
 
 async def balance(page, *, alert_only=False):
-    async def query(timeout):
-        return await page.request.get(
-            "https://www.douyin.com/webcast/wallet_api/get_exchange_income/",
-            params={"account_type": "0", "aid": "1128"}, timeout=timeout, max_redirects=0)
-
-    try:
+    attempts = (
+        ("https://www.douyin.com/webcast/wallet_api/get_exchange_income/", 5000),
+        ("https://live.douyin.com/webcast/wallet_api/get_exchange_income/", 4000),
+        ("https://www.douyin.com/webcast/wallet_api/get_exchange_income/", 3000),
+    )
+    last_reason = "no_attempt"
+    for idx, (url, timeout) in enumerate(attempts):
+        response = None
         try:
-            response = await query(5000)
-        except (TimeoutError, PlaywrightTimeoutError):
-            if not alert_only:
-                raise
-            print("提醒查询余额超时，重查一次，不触发送礼", flush=True)
-            response = await query(3000)
-        try:
-            obj = await response.json() if response.ok else {}
+            response = await page.request.get(
+                url, params={"account_type": "0", "aid": "1128"}, timeout=timeout, max_redirects=0)
+            if not response.ok:
+                last_reason = f"HTTP_{response.status}"
+                continue
+            obj = await response.json()
             if obj.get("status_code") == 0:
                 value = obj["data"]["user_money"]["diamond"]
                 if type(value) is int and value >= 0:
                     return value
+                last_reason = "invalid_value"
+            else:
+                last_reason = f"status_code_{obj.get('status_code')}"
+        except (TimeoutError, PlaywrightTimeoutError) as exc:
+            last_reason = type(exc).__name__
+        except Exception as exc:
+            last_reason = type(exc).__name__
         finally:
-            await response.dispose()
-    except Exception as exc:
-        print("余额查询失败", type(exc).__name__)
+            if response is not None:
+                try:
+                    await response.dispose()
+                except Exception:
+                    pass
+        if idx < len(attempts) - 1:
+            await asyncio.sleep(0.3)
+    print(f"余额查询失败: {last_reason}", flush=True)
     return None
 
 

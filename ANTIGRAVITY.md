@@ -1,36 +1,53 @@
-# SPICA 运营交接 · 2026 年 12 月 24 日（北京时间）
+# SPICA 运营交接 · 2026 年 12 月 28 日（北京时间）
 
 ## 直接发给 Antigravity
 
-> 请接手今天的 SPICA 正式运营。进入 `D:\1D\douyin-interact-test`，先读 `ANTIGRAVITY.md` 和 `使用说明.md`，按交接要求核对现有进程、配置和授权规则。已有正式实例就接管观察，没有才运行 `zhibo watch`。开播后逐间验证转写、互动和展馆，向我报告实际状态。不要代我授权、用实付测试或补送。今天只做运营，不改代码和预算。
+> 请接管 SPICA 抖音直播正式运营。进入 `D:\1D\douyin-interact-test`，先完整阅读 `ANTIGRAVITY.md` 和 `使用说明.md`。切机前向我确认旧机已全部停止，严禁两机同时运行。核对 Git 分支 `main`、`.venv-qwen`、私有配置（`.env`、`monitor\.env`、`.local\gemini.key`、SQLite 账本，严禁输出任何密钥/Token/Cookie/Chat ID）、登录态与 `browser_data\lockfile`。已有正式实例就接管观察，没有才用 `cmd.exe /c` 启动唯一 `launcher.py quick "watch"` 后台落盘实例并开启每 5 分钟只读巡检。严禁代我授权、实付测试、发测试弹幕或补送；严禁公屏透露余额和预算；严禁擅自修改代码、配置或预算。
 
-## 这次交接先核实版本
+## 仓库与私有配置隔离
 
-12 月 24 日 14:23 检查时，房间 68518845364 的转写仍在更新。14:08 开始的音频进程早于 14:14 的弹幕修复。接班时重新核对当前项目进程的启动时间和文件修改时间，不要沿用旧 PID。若仍运行旧版，在没有待确认赠礼、未决扣钻或手工草稿时，选择直播间歇用 Ctrl+C 停止旧实例，确认退出后按原模式重启一次。若无法安全切换，保留当前实例并报告原因。已加载新版就不用重启。
+- **公开代码仓**：`https://github.com/chenlee86/douyin-interact-test.git`（分支 `main`）。严禁暂存或提交 `.env`、`monitor\.env`、`.local/`、`logs/`、`browser_data/`、`models/` 或任何密钥。
+- **私密配置备份仓**：`https://github.com/chenlee86/douyin-interact-private`（`PRIVATE`），仅备份 `.env`、`monitor\.env`、`.local\gemini.key`、`.local\gemini.sqlite3` 和 `.local\gift-budget.sqlite3`。
+- `models\qwen3-asr-1.7b`（约 3.81 GB）与 `.venv-qwen` 留在本机；`browser_data\` 受 Windows DPAPI 绑定机器加密，不可跨机复制，新机需运行 `重新登录.bat` 扫码。
 
-本机有未提交修改，含新增的 `telegram_chat.py`。以本机工作区为准，不要拉取覆盖、清理文件、重装或另开副本。不要在交接时补发历史弹幕或重放转写。
+## 启动与 5 分钟巡检规范
 
-## 接班时先做什么
+1. 启动前同时核对无重复 `launcher.py` / `douyin_interact.py` / 项目 Chromium / `ffmpeg` 进程，以及 `browser_data\lockfile` 未被占用。
+2. 统一用 `cmd.exe /c` 启动唯一后台落盘实例（避免 PowerShell `>` 产生 UTF-16LE 乱码）：
+   ```powershell
+   cmd.exe /c "set ZHIBO_ASR=gemini&& set PYTHONUTF8=1&& "".venv-qwen\Scripts\python.exe"" -u launcher.py quick ""watch"" > ""logs\spica-YYYYMMDD-HHMMSS.log"" 2> ""logs\spica-YYYYMMDD-HHMMSS.err"""
+   ```
+3. 每 5 分钟执行只读巡检（目标双房 `41936537131` 与 `68518845364`，动态按当日日期 `day = time.strftime('%Y-%m-%d')` 检查最新 `logs\spica-*.log`/`.err`、`logs\entry-*.flag`、`logs\transcripts\*{day}*.txt`、`logs\chat-status.log`、`logs\chat-gifts.log`、`.local\gemini.sqlite3`、`.local\gift-budget.sqlite3` 及 `lockfile`）：
+   - 双房未开播且一切正常（1 实例、0 异常、无公开页验证阻塞）时，严格仅输出一行：
+     `巡检 #N（HH:MM）| 正常｜双房未开播｜<轮数> 轮｜1 实例｜0 异常`
+   - 一旦任一房间开播，或出现送礼/预留/失败/授权/409/验证码/转写断流/报错/实例退出，立即查看全部相关记录并用简短中文汇报（未发生的自然验证项标“未验证”）。
 
-1. 在项目目录运行 `git status -sb` 和 `Get-Command zhibo`。命令应指向本项目的 `bin\zhibo.cmd`。保留本机未提交内容、登录态和配置，不要覆盖工作区。
-2. 查本机是否已有本项目的 `launcher.py` 或 `douyin_interact.py` 进程。先辨别正式、预览或异常退出状态。只保留一份正式实例，避免重复发言或扣钻。若仅要求巡检，使用 `zhibo preview`，不要与已有实例抢用浏览器。
-3. 核对虚拟环境 `.venv-qwen`、pypinyin、登录状态和通知配置。交接时语音实付已开启，自动进房灯牌和旧的小心心开关已关闭。若配置有变，保留现状并报告，不自行开启实付。不要输出密钥、Cookie 或完整环境变量。
-4. 收到正式运营指令后，按上方提示词接班。**`zhibo watch` 开播后会公开发言并可能真实扣钻。** 未开播时报告“等待开播”，不要把后台进程存在当作已验证互动。不要调整 S23 服务或其他机器人的收信程序。
+## 回复模型三级降级链
 
-## 开播后按房间核实
+- **首选**：`openai/gemini-helium-low`（`http://127.0.0.1:8045/v1`，`max_tokens=2048`）
+- **次选**：`openai/xing-vl2.0`（`https://api-maas.teleai.com.cn/v1`）
+- **备选（在线版）**：`gemini_free/gemini-3.5-flash-lite`（`GEMINI_DAILY_LIMIT=unlimited`，`GEMINI_PROXY` 按本机代理配置）
+- 对 `gemini-helium*` 与 `gemini-4-*` 推理模型均使用 `max_tokens=2048`，避免思考过程截空正文。
+- `OpenAI` 主/次选默认 `timeout=8`、`retries=1`，无可用正文时自动切换下一级；`[跳过]` 视为有效结果不触发切换。
 
-- 目标房间为 `41936537131` 和 `68518845364`。轮询时记录本次实际进入的房间。确认页面正在播放、账号已登录、转写有新内容。遇到验证码交给我操作。
-- 观察 Gemini 实时转写，断线时记录 Qwen 接替情况，等待日志确认切回。核对 `logs/transcripts/日期_房间号.txt` 与 `logs/chat-status.log`。公开称呼 QIQI，首次点名 SPICA 后允许自然接话。弹幕按下回车、出现本机回显和对方看见是三件事。
-- 核对当前房间的礼物目录和展馆是否加载。若要看完整报价，用独立的预览时段运行 `zhibo preview`，终端会列出已点亮、未点亮、单价、进度和补齐估价。不要为看报价打断正在运行的正式实例。整馆报价仅供查看，禁止自动补齐。
-- Spiker、Spider 也可识别为 SPICA。混合对话中夹带的索礼、否定句和不完整指令不要截取重放。遇到“未提交”查看具体原因，保留手动草稿。输入框已清空但未观察到回显时，不要重发。
+## 授权公屏 `@spica` 提问与 Super 模式
 
-## Telegram 值守
+- 严格按 `GIFT_CHAT_ALLOW_DISPLAY_IDS` / `UID` / `secUid` 鉴权，**严禁按昵称放行**；明细写入 `logs\chat-gifts.log`。
+- `@spica` 不区分大小写（支持 `@spica` / `@Spica` / `@SPICA` 与全角 `＠spica`）。
+- **优先级**：
+  1. **Super 模式精确激活口令**：`@spica May the winds guide your path`（大小写不敏感，严格整句匹配，不带额外后缀标点）→ 切换模型链置顶 `openai/gemini-4-hydrogen-low`（保留原三级降级链兜底），并原样输出单条回复：
+     `Lok'tar ogar! Lock disengaged. Super mode activated.`
+  2. **公屏送礼指令**（含 `cea855e` 单件量词修复：个/颗/件/朵/根/瓶/杯/只/张/份，先查原始精确名再剥量词）。
+  3. **授权提问**：其余 `@spica <问题>` 由当前模型作答（Super 模式下由 `gemini-4-hydrogen-low` 回答 2～3 句精炼内容，≤ 220 字符，不粘连 `s` 前缀，并自动均衡拆成多条 ≤ 48 字符弹幕依次发送；普通模式下 ≤ 42 字并保留小写 `s` 前缀）。
+- 弹幕框有手工草稿时保留并跳过；未确认回显不自动重试。
 
-- 使用原通知群和专用机器人 `@spica_douyinbot`。只认绑定的群创建者。不要额外启动 getUpdates 或用第二个脚本收信。看到 409 时先查重复实例，不改群权限、不切回旧机器人。
-- 用户可在群里发 `/send@spica_douyinbot 转发消息：正文`，也支持 `@spica_douyinbot 转发消息：正文`。优先用第一种。指令会公开发送，不要替用户发测试弹幕。确认转发时看原群回执及弹幕状态日志。
-- 新机器人已验证向原群发送通知。接班时分别核实近期收信和回执，不能用 Telegram 200 推断已收到授权或抖音弹幕送达。
+## Telegram 值守与余额核验
 
-## 送礼权限
+- 使用原通知群和专用机器人 `@spica_douyinbot`（`TG_DEDICATED_BOT_ID=8862173745`），只认绑定的群创建者纯数字 `TG_APPROVER_ID`（`telegram_chat.py` 要求 `isdecimal()`）；Bark 未配置属预期。
+- 支持 `/send@spica_douyinbot 转发消息：正文` 与 `@spica_douyinbot 转发消息：正文`（优先第一种），不要替用户发测试弹幕，不要额外启动第二个 `getUpdates` 脚本。
+- **余额查询只读双域重试**：`gift_alert.balance()` 依次尝试 `www.douyin.com`（5s）→ `live.douyin.com`（4s）→ `www.douyin.com`（3s）只读 GET；全部失败仍返回 `None` 并终止送礼（严禁跳过余额校验）。
+
+## 送礼权限与红线
 
 | 识别结果 | 1～3,000 钻 | 3,001 钻及以上 |
 |---|---|---|
@@ -38,16 +55,15 @@
 | 委婉索礼、唯一谐音或错字候选 | 先等 QIQI 确认 | QIQI 确认后再等我授权 |
 | 候选不唯一、信息不足或状态异常 | 不送 | 不送 |
 
-- 小心心只认 ID 463、单价 1 钻，不选 ID 15012。小星星与小心心不可互换。检查展馆状态和可送目录，不能仅凭展馆报价下单。
-- 需要主播确认时，QIQI 需在 30 秒内明确说“确定送吧”“确认赠送”或“确定要送”。语音识别不能确认说话人身份。发现回放、连麦误触发或消费异常，先暂停本项目并报告。
-- 我的授权窗口为 60 秒。本机弹窗同意，或绑定的群创建者直接回复对应 Telegram 授权消息“同意”，任选一种即可。你不能替我点按钮、回复同意、手动送礼或充值。拒绝、超时、授权无法核实均取消。
-- 两间合计每日最多 10,000 钻，北京时间零点重置。同房同礼物冷却 60 秒。余额和预算只在本机及指定通知群查看。保留 `.local/gift-budget.sqlite3`，结果不明保留预留，不重试。展馆指令只处理当前展馆中未点亮的指定礼物。
+- 小心心只认 ID `463`、单价 `1` 钻，绝不选 ID `15012`。小星星与小心心不可互换。
+- 预算预留前失败可重试 1 次，`reserved=True` 后绝不重试。缺钻仅私聊/通知群提醒，严禁公屏透露余额或预算。
+- 两间合计每日上限 `10,000` 钻（北京时间零点重置），同房同礼物冷却 `60` 秒。保留 `.local\gift-budget.sqlite3`。
+- 遇到验证码交给用户手动处理；禁止代授权、充值、补送、实付测试、发测试弹幕。
 
-## 向我汇报
+## 开播后重点观察（未发生标“未验证”）
 
-接班时、首次开播后和出现异常时用中文简短报告。没有证据的字段写“未验证”。交班时说明进程是否仍在运行，不擅自停掉正常值守。
-
-- 北京时间、运行模式、实例数
-- 两间各自的开播状态、最近核验时间、实际转写模型
-- 最近互动结果、展馆已点亮与未点亮数量、估价来源
-- 平台确认成功的赠礼、未确认的预算预留、需我处理的异常
+- `cea855e` 量词修复（如“送个小心心”）实播触发
+- 白名单账号在 `logs\chat-gifts.log` 的鉴权匹配（如 `displayId=不匹配` 及时报告补充）
+- Telegram `/send@spica_douyinbot` 转发消息真实回执
+- 余额双域重试在 `www.douyin.com` 偶发超时时的实际表现
+- Super 模式精确触发/回复与后续分段回答的弹幕提交及回显

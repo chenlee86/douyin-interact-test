@@ -21,8 +21,8 @@ DEFAULT_MENTIONS = (
     "spica", "spika", "spiker", "spider",
     "机器人", "斯派克", "斯皮卡", "斯派卡", "斯迈克", "思必卡",
 )
-SUPER_ACTIVATE_RE = re.compile(r"^may\s+the\s+winds\s+guide\s+your\s+path[.!。！~～\s]*$", re.I)
-SUPER_ACTIVATION_LINES = ("Lok'tar ogar!", "Lock disengaged. Super mode activated.")
+SUPER_ACTIVATE_RE = re.compile(r"^May\s+the\s+winds\s+guide\s+your\s+path$", re.I)
+SUPER_ACTIVATION_REPLY = "Lok'tar ogar! Lock disengaged. Super mode activated."
 
 _CANCEL_RE = re.compile(r"不行|别送|不要送|不用送|算了|取消")
 _MULTI_RE = re.compile(
@@ -671,15 +671,13 @@ class ChatGiftBridge:
                 return
             log_chat_gift(self.room, f"Super 模式已激活 ({label})，触发者 {sender}")
             if await self._is_live_ready():
-                statuses = []
-                for idx, line in enumerate(SUPER_ACTIVATION_LINES):
-                    if idx > 0:
-                        await asyncio.sleep(0.6)
-                    submitted = await self.chat.send_message(line)
-                    statuses.append(f"{line} -> {'已按回车' if submitted else '未提交'}")
-                log_chat_gift(self.room, "Super 模式激活播报：" + " | ".join(statuses))
+                submitted = await self.chat.send_message(SUPER_ACTIVATION_REPLY)
+                log_chat_gift(
+                    self.room,
+                    f"Super 模式激活播报：{SUPER_ACTIVATION_REPLY} -> {'已按回车' if submitted else '未提交'}",
+                )
             else:
-                log_chat_gift(self.room, "[仅预览] " + " ".join(SUPER_ACTIVATION_LINES))
+                log_chat_gift(self.room, f"[仅预览] {SUPER_ACTIVATION_REPLY}")
 
     async def _handle_question(self, question: str, sender: str):
         async with self._qa_lock:

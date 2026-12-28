@@ -47,6 +47,12 @@
 - 支持 `/send@spica_douyinbot 转发消息：正文` 与 `@spica_douyinbot 转发消息：正文`（优先第一种），不要替用户发测试弹幕，不要额外启动第二个 `getUpdates` 脚本。
 - **余额查询只读双域重试**：`gift_alert.balance()` 依次尝试 `www.douyin.com`（5s）→ `live.douyin.com`（4s）→ `www.douyin.com`（3s）只读 GET；全部失败仍返回 `None` 并终止送礼（严禁跳过余额校验）。
 
+## 直播间收到礼物与送礼人统计（被动只读）
+
+- `gift_stats.py` 自动监听直播间 `WebcastGiftMessage`（WebSocket + HTTP `/webcast/im/fetch/`），按 `msg_id` 去重并对连击做增量（delta）去重计数，绝不重复计算连击帧，也绝不往直播间公屏发送统计。
+- 明细持久化至 `.local\room-gifts.sqlite3`（按北京时间日期分日），并同步追加至 `logs\gift-stats\YYYY-MM-DD_房间号.log`。
+- 本地查询命令：`.\.venv-qwen\Scripts\python.exe gift_stats.py`（支持 `--day YYYY-MM-DD`、`--room 房间号`、`--top N`）。
+
 ## 送礼权限与红线
 
 | 识别结果 | 1～3,000 钻 | 3,001 钻及以上 |

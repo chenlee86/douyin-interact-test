@@ -134,6 +134,7 @@ class DouyinChat:
         self.gift_exhibition = {}
         self.self_nickname = ""
         self.chat_listener = None
+        self.gift_listener = None
 
         def clear_gifts(frame):
             if frame == page.main_frame:
@@ -162,12 +163,18 @@ class DouyinChat:
             if (response.ok and u.scheme == "https" and u.hostname == "live.douyin.com"
                     and u.path == "/webcast/im/fetch/"):
                 listener = self.chat_listener
-                if listener and self._page == page and urlsplit(page.url).path == getattr(self, "room_path", None):
+                gift_listener = self.gift_listener
+                if (listener or gift_listener) and self._page == page and urlsplit(page.url).path == getattr(self, "room_path", None):
                     try:
-                        from chat_gifts import extract_chat_events
                         raw = await response.body()
-                        for ev in extract_chat_events(raw, from_push_frame=False):
-                            listener(ev, source="http")
+                        if listener:
+                            from chat_gifts import extract_chat_events
+                            for ev in extract_chat_events(raw, from_push_frame=False):
+                                listener(ev, source="http")
+                        if gift_listener:
+                            from gift_stats import extract_gift_events
+                            for gev in extract_gift_events(raw, from_push_frame=False):
+                                gift_listener(gev, source="http")
                     except Exception:
                         pass
             if (response.ok and u.scheme == "https" and u.hostname == "live.douyin.com"
@@ -213,16 +220,26 @@ class DouyinChat:
 
             def on_frame(payload):
                 listener = self.chat_listener
-                if not listener or not isinstance(payload, (bytes, bytearray)):
+                gift_listener = self.gift_listener
+                if (not listener and not gift_listener) or not isinstance(payload, (bytes, bytearray)):
                     return
                 if self._page != page or urlsplit(page.url).path != getattr(self, "room_path", None):
                     return
-                try:
-                    from chat_gifts import extract_chat_events
-                    for ev in extract_chat_events(bytes(payload), from_push_frame=True):
-                        listener(ev, source="ws")
-                except Exception:
-                    pass
+                data = bytes(payload)
+                if listener:
+                    try:
+                        from chat_gifts import extract_chat_events
+                        for ev in extract_chat_events(data, from_push_frame=True):
+                            listener(ev, source="ws")
+                    except Exception:
+                        pass
+                if gift_listener:
+                    try:
+                        from gift_stats import extract_gift_events
+                        for gev in extract_gift_events(data, from_push_frame=True):
+                            gift_listener(gev, source="ws")
+                    except Exception:
+                        pass
             ws.on("framereceived", on_frame)
         self._page.on("response", observe)
         self._page.on("websocket", on_ws)

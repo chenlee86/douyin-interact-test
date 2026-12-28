@@ -433,6 +433,7 @@ import voice_notify
 from standby import Standby
 from telegram_chat import TelegramInbox
 from chat_gifts import ChatGiftBridge, log_chat_gift
+from gift_stats import GiftStatsRecorder
 
 SHOW_ON_START = False
 
@@ -523,6 +524,8 @@ async def run_both(targets=ROOMS):
                     if not chat.audio_url:
                         await asyncio.sleep(3)
                     chat.inbox = TelegramInbox(room_id, chat) if chat.send_confirmed else None
+                    gift_recorder = GiftStatsRecorder(room_id, chat)
+                    chat.gift_listener = gift_recorder.on_event
                     chat_bridge = ChatGiftBridge(room_id, chat, llm_engine=engines.get(room_id)) if (chat.send_confirmed and room_id in AUTO_REPLY_ROOMS) else None
                     if chat_bridge and chat_bridge.enabled:
                         chat.chat_listener = chat_bridge.on_event
@@ -547,6 +550,9 @@ async def run_both(targets=ROOMS):
                     finally:
                         chat.send_confirmed = False
                         chat.chat_listener = None
+                        chat.gift_listener = None
+                        if gift_recorder.session_count > 0:
+                            print(gift_recorder.session_line(), flush=True)
                         for pending in tasks:
                             pending.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)

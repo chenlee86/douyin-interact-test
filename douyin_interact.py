@@ -523,7 +523,7 @@ async def run_both(targets=ROOMS):
                     if not chat.audio_url:
                         await asyncio.sleep(3)
                     chat.inbox = TelegramInbox(room_id, chat) if chat.send_confirmed else None
-                    chat_bridge = ChatGiftBridge(room_id, chat) if (chat.send_confirmed and room_id in AUTO_REPLY_ROOMS) else None
+                    chat_bridge = ChatGiftBridge(room_id, chat, llm_engine=engines.get(room_id)) if (chat.send_confirmed and room_id in AUTO_REPLY_ROOMS) else None
                     if chat_bridge and chat_bridge.enabled:
                         chat.chat_listener = chat_bridge.on_event
                         allow_desc = ", ".join(sorted(chat_bridge.allowed["display_ids"])) or "UID/SEC_UID"

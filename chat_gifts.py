@@ -21,6 +21,8 @@ DEFAULT_MENTIONS = (
     "spica", "spika", "spiker", "spider",
     "机器人", "斯派克", "斯皮卡", "斯派卡", "斯迈克", "思必卡",
 )
+SUPER_ACTIVATE_RE = re.compile(r"^may\s+the\s+winds\s+guide\s+your\s+path[.!。！~～\s]*$", re.I)
+SUPER_ACTIVATION_LINES = ("Lok'tar ogar!", "Lock disengaged. Super mode activated.")
 
 _CANCEL_RE = re.compile(r"不行|别送|不要送|不用送|算了|取消")
 _MULTI_RE = re.compile(
@@ -411,16 +413,106 @@ def parse_chat_gift(content: str, catalog: dict, hall: dict, *, self_nickname: s
     return None
 
 
+def extract_spica_mention(content: str) -> str | None:
+    text = (content or "").lstrip()
+    m = re.match(r"^[@＠]spica[\s:：,，、!！。]+(.+)$", text, re.I | re.S)
+    if not m:
+        return None
+    body = m.group(1).strip()
+    return body or None
+
+
+def is_super_activate(body: str) -> bool:
+    return bool(SUPER_ACTIVATE_RE.fullmatch((body or "").strip()))
+
+
+def split_chat_lines(text: str, limit: int = 48, max_lines: int = 5) -> list[str]:
+    """Split a longer answer into balanced Douyin-safe chunks (<= limit chars each)."""
+    text = re.sub(r"\s+", " ", (text or "").strip())
+    if not text:
+        return []
+    if len(text) <= limit:
+        return [text]
+
+    def _split_segment(seg: str) -> list[str]:
+        seg = seg.strip()
+        if len(seg) <= limit:
+            return [seg] if seg else []
+        n_parts = (len(seg) + limit - 1) // limit
+        target = len(seg) / n_parts
+        # Prefer word/punctuation breakpoints near target length so no orphan tails appear.
+        breaks = [m.end() for m in re.finditer(r"[\s，。！？；,.!;、]+", seg)]
+        parts = []
+        start = 0
+        for idx in range(n_parts - 1):
+            remaining_parts = n_parts - idx
+            min_cut = start + 1
+            max_cut = min(start + limit, len(seg) - (remaining_parts - 1))
+            ideal = min(max_cut, max(min_cut, int(round(start + (len(seg) - start) / remaining_parts))))
+            candidates = [b for b in breaks if min_cut <= b <= max_cut]
+            # Also ensure remainder can fit in (remaining_parts - 1) chunks.
+            feasible = [b for b in candidates if len(seg[b:].strip()) <= limit * (remaining_parts - 1)]
+            pool = feasible or candidates
+            if pool:
+                cut = min(pool, key=lambda b: abs(b - ideal))
+            else:
+                cut = ideal
+            piece = seg[start:cut].strip()
+            if piece:
+                parts.append(piece)
+            start = cut
+        tail = seg[start:].strip()
+        if tail:
+            if len(tail) > limit:
+                parts.extend(_split_segment(tail))
+            else:
+                parts.append(tail)
+        return parts
+
+    # Split on real sentence endings (skip ellipses like "0.999... "), then pack greedily.
+    sentences = [s.strip() for s in re.split(r"(?<=[。！？!?]|(?<!\.)\.(?=\s))", text) if s.strip()]
+    chunks: list[str] = []
+    cur = ""
+    for sent in sentences:
+        if not cur:
+            if len(sent) <= limit:
+                cur = sent
+            else:
+                chunks.extend(_split_segment(sent))
+        elif len(cur) + 1 + len(sent) <= limit:
+            cur = f"{cur} {sent}"
+        else:
+            chunks.append(cur)
+            if len(sent) <= limit:
+                cur = sent
+            else:
+                chunks.extend(_split_segment(sent))
+                cur = ""
+    if cur:
+        chunks.append(cur)
+    # Re-merge adjacent small chunks if possible, and cap max_lines.
+    merged: list[str] = []
+    for ch in chunks:
+        if merged and len(merged[-1]) + 1 + len(ch) <= limit:
+            merged[-1] = f"{merged[-1]} {ch}"
+        else:
+            merged.append(ch)
+    return merged[:max_lines]
+
+
 class ChatGiftBridge:
-    def __init__(self, room: str, chat):
+    def __init__(self, room: str, chat, llm_engine=None):
         self.room = room
         self.chat = chat
+        self.llm_engine = llm_engine
         self.allowed = allowed_senders()
         self.ready_at = time.monotonic() + 2.0
         self._seen_order: deque = deque(maxlen=500)
         self._seen_set: set = set()
         self._source_logged: set[str] = set()
         self._ignored_keys: set = set()
+        self._qa_history: list[tuple[str, str]] = []
+        self._qa_lock = asyncio.Lock()
         self.tasks: set[asyncio.Task] = set()
         self.loop = asyncio.get_running_loop()
 
@@ -471,6 +563,13 @@ class ChatGiftBridge:
 
         nick = getattr(self.chat, "self_nickname", "")
         log_chat_gift(self.room, f"收到白名单消息 {sender}: {event.content[:60]}")
+        spica_body = extract_spica_mention(event.content)
+        if spica_body and is_super_activate(spica_body):
+            log_chat_gift(self.room, f"收到 Super 模式激活指令 {sender}")
+            task = self.loop.create_task(self._handle_super_activate(sender))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            return
         key = parse_chat_gift(
             event.content,
             getattr(self.chat, "gift_catalog", {}),
@@ -478,13 +577,19 @@ class ChatGiftBridge:
             self_nickname=nick,
             extra_mentions=extra_bot_mentions(),
         )
-        if key is None:
-            log_chat_gift(self.room, f"未匹配礼物口令（self_nickname={nick or '空'}）")
+        if key is not None:
+            log_chat_gift(self.room, f"公屏送礼指令 {sender} -> {key}")
+            task = self.loop.create_task(self._dispatch(key, sender))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
             return
-        log_chat_gift(self.room, f"公屏送礼指令 {sender} -> {key}")
-        task = self.loop.create_task(self._dispatch(key, sender))
-        self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
+        if spica_body and self.llm_engine is not None:
+            log_chat_gift(self.room, f"收到公屏 @SPICA 提问 {sender}")
+            task = self.loop.create_task(self._handle_question(spica_body, sender))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            return
+        log_chat_gift(self.room, f"未匹配礼物口令（self_nickname={nick or '空'}）")
 
     async def _probe_self_nickname(self):
         if getattr(self.chat, "self_nickname", ""):
@@ -543,17 +648,68 @@ class ChatGiftBridge:
                 pass
             await asyncio.sleep(1.5)
 
-    async def _dispatch(self, key, sender: str):
+    async def _is_live_ready(self) -> bool:
         import auto_gifts
         chat = self.chat
         url = "https://live.douyin.com/" + self.room
-        live = (
+        return (
             self.room in auto_gifts.ROOMS
             and os.getenv("DRY_RUN", "true").lower() == "false"
             and getattr(chat, "send_confirmed", False)
             and chat.page.url.split("?")[0].rstrip("/") == url
             and not await verification.required(chat.page)
         )
+
+    async def _handle_super_activate(self, sender: str):
+        async with self._qa_lock:
+            if self.llm_engine is None:
+                log_chat_gift(self.room, "Super 模式切换失败：LLM 引擎未就绪")
+                return
+            ok, label = self.llm_engine.activate_super_mode()
+            if not ok:
+                log_chat_gift(self.room, f"Super 模式切换失败：{label}")
+                return
+            log_chat_gift(self.room, f"Super 模式已激活 ({label})，触发者 {sender}")
+            if await self._is_live_ready():
+                statuses = []
+                for idx, line in enumerate(SUPER_ACTIVATION_LINES):
+                    if idx > 0:
+                        await asyncio.sleep(0.6)
+                    submitted = await self.chat.send_message(line)
+                    statuses.append(f"{line} -> {'已按回车' if submitted else '未提交'}")
+                log_chat_gift(self.room, "Super 模式激活播报：" + " | ".join(statuses))
+            else:
+                log_chat_gift(self.room, "[仅预览] " + " ".join(SUPER_ACTIVATION_LINES))
+
+    async def _handle_question(self, question: str, sender: str):
+        async with self._qa_lock:
+            if self.llm_engine is None:
+                return
+            reply = await self.llm_engine.ask_chat(question, conversation=self._qa_history)
+            if not reply:
+                log_chat_gift(self.room, f"公屏 @SPICA 提问未生成回复（{sender}）")
+                return
+            lines = split_chat_lines(reply, 48, max_lines=6)
+            if await self._is_live_ready():
+                sent_ok = 0
+                statuses = []
+                for idx, line in enumerate(lines):
+                    if idx > 0:
+                        await asyncio.sleep(0.9)
+                    submitted = await self.chat.send_message(line)
+                    statuses.append(f"{'已按回车' if submitted else '未提交'}")
+                    if not submitted:
+                        break
+                    sent_ok += 1
+                log_chat_gift(self.room, f"公屏 @SPICA 回复（{sent_ok}/{len(lines)} 条: {','.join(statuses)}）: {reply}")
+                if sent_ok > 0:
+                    self._qa_history = (self._qa_history + [(question, reply)])[-3:]
+            else:
+                log_chat_gift(self.room, f"公屏 @SPICA 回复（仅预览 {len(lines)} 条）: " + " | ".join(lines))
+
+    async def _dispatch(self, key, sender: str):
+        chat = self.chat
+        live = await self._is_live_ready()
         sender_label = sender
         notify_key = key
         if isinstance(key, str) and key.startswith("multi:"):

@@ -51,6 +51,7 @@
 
 - `gift_stats.py` 自动监听直播间 `WebcastGiftMessage`（WebSocket + HTTP `/webcast/im/fetch/`），按 `msg_id` 去重并对连击做增量（delta）去重计数，绝不重复计算连击帧，也绝不往直播间公屏发送统计。
 - 明细持久化至 `.local\room-gifts.sqlite3`（按北京时间日期分日），并同步追加至 `logs\gift-stats\YYYY-MM-DD_房间号.log`。
+- 正式模式下每次下播（页面显示“直播已结束”/“已下播”，或后台/可见复查回到未开播）自动向 Telegram 通知群推送本场收到礼物与送礼人排行（含今日累计对比，每场去重只推一次；预览模式不推送）。
 - 本地查询命令：`.\.venv-qwen\Scripts\python.exe gift_stats.py`（支持 `--day YYYY-MM-DD`、`--room 房间号`、`--top N`）。
 
 ## 送礼权限与红线

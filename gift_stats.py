@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from collections import deque
 from contextlib import closing
 from datetime import datetime
 import gzip
+import os
 from pathlib import Path
 import sqlite3
 import time
@@ -18,7 +20,9 @@ ROOT = Path(__file__).resolve().parent
 DB = ROOT / ".local" / "room-gifts.sqlite3"
 LOG_DIR = ROOT / "logs" / "gift-stats"
 TZ = ZoneInfo("Asia/Shanghai")
+ROOM_LABELS = {"41936537131": "qi qi", "68518845364": "期期"}
 _COMBO_TTL = 180.0
+_TG_BODY_LIMIT = 3600
 
 
 class RoomGiftEvent(NamedTuple):
@@ -336,9 +340,14 @@ def summarize(
     day: str | None = None,
     room: str | None = None,
     top: int = 20,
+    since_ts: float | None = None,
     db_path: Path = DB,
 ) -> dict:
-    target_day = day or datetime.now(TZ).date().isoformat()
+    target_day = day or (
+        datetime.fromtimestamp(float(since_ts), TZ).date().isoformat()
+        if since_ts is not None
+        else datetime.now(TZ).date().isoformat()
+    )
     path = Path(db_path)
     result = {
         "day": target_day,
@@ -353,8 +362,12 @@ def summarize(
     if not path.exists():
         return result
 
-    where = ["day = ?"]
-    params: list = [target_day]
+    if since_ts is not None:
+        where = ["ts >= ?"]
+        params: list = [float(since_ts)]
+    else:
+        where = ["day = ?"]
+        params = [target_day]
     if room:
         where.append("room = ?")
         params.append(str(room))
@@ -477,6 +490,93 @@ def format_summary(data: dict) -> str:
                 f"  {idx}. {who}：{s['diamonds']:,} 钻 / {s['count']:,} 件 · {s['gifts_breakdown']}"
             )
     return "\n".join(lines)
+
+
+def format_telegram_report(
+    room: str,
+    *,
+    since_ts: float,
+    end_ts: float | None = None,
+    top: int = 20,
+    db_path: Path = DB,
+) -> tuple[str, str]:
+    room_s = str(room)
+    label = ROOM_LABELS.get(room_s, room_s)
+    title = f"SPICA 下播礼物统计 · {label}（{room_s}）"
+
+    start_dt = datetime.fromtimestamp(float(since_ts), TZ)
+    end_val = time.time() if end_ts is None else float(end_ts)
+    end_dt = datetime.fromtimestamp(end_val, TZ)
+    if start_dt.date() == end_dt.date():
+        window = f"{start_dt:%Y-%m-%d %H:%M} ~ {end_dt:%H:%M}"
+    else:
+        window = f"{start_dt:%Y-%m-%d %H:%M} ~ {end_dt:%Y-%m-%d %H:%M}"
+
+    session = summarize(room=room_s, top=top, since_ts=since_ts, db_path=db_path)
+    lines = [f"时段：{window}（北京时间）"]
+    if session["event_rows"] == 0:
+        lines.append("本场暂未记录到收到礼物")
+    else:
+        lines.append(
+            f"本场总计：{session['unique_senders']} 位送礼人 · "
+            f"{session['total_count']:,} 件 · {session['total_diamonds']:,} 钻"
+        )
+        if session["gifts"]:
+            lines.append("\n【本场礼物排行】")
+            for idx, g in enumerate(session["gifts"][:15], 1):
+                unit = f"{g['unit_diamonds']:,}钻/件" if g["unit_diamonds"] > 0 else "单价未知"
+                lines.append(
+                    f"{idx}. {g['gift_name']}（{unit}）× {g['count']:,} = {g['diamonds']:,} 钻（{g['senders']} 人）"
+                )
+        if session["senders"]:
+            lines.append("\n【本场送礼人排行】")
+            for idx, s in enumerate(session["senders"][: max(1, int(top))], 1):
+                who = f"{s['nickname']}(@{s['display_id']})" if s["display_id"] else s["nickname"]
+                lines.append(
+                    f"{idx}. {who}：{s['diamonds']:,} 钻 / {s['count']:,} 件 · {s['gifts_breakdown']}"
+                )
+
+    today_day = end_dt.date().isoformat()
+    daily = summarize(day=today_day, room=room_s, top=1, db_path=db_path)
+    if daily["total_diamonds"] > session["total_diamonds"] or daily["total_count"] > session["total_count"]:
+        lines.append(
+            f"\n今日累计：{daily['unique_senders']} 位送礼人 · "
+            f"{daily['total_count']:,} 件 · {daily['total_diamonds']:,} 钻"
+        )
+
+    body = "\n".join(lines)
+    if len(body) > _TG_BODY_LIMIT:
+        suffix = "\n...（完整明细请在本机运行 gift_stats.py 查看）"
+        keep = _TG_BODY_LIMIT - len(suffix)
+        cut = body.rfind("\n", 0, keep)
+        body = (body[:cut] if cut > 0 else body[:keep]) + suffix
+    return title, body
+
+
+async def push_end_summary(
+    room: str,
+    *,
+    since_ts: float,
+    live: bool,
+    db_path: Path = DB,
+) -> bool:
+    room_s = str(room)
+    title, body = format_telegram_report(room_s, since_ts=since_ts, db_path=db_path)
+    summary_line = body.splitlines()[1] if len(body.splitlines()) > 1 else body
+    print(f"[{room_s}] 下播礼物统计：{summary_line}", flush=True)
+    if not live or os.getenv("DRY_RUN", "true").lower() != "false":
+        print(f"[{room_s}] 预览或非正式模式，跳过下播 Telegram 推送", flush=True)
+        return False
+    try:
+        from monitor import watch
+        ok = bool(await asyncio.to_thread(
+            watch.notify, "Telegram", title, body, f"https://live.douyin.com/{room_s}"
+        ))
+        print(f"[{room_s}] 下播礼物统计推送 Telegram：{'成功' if ok else '未成功'}", flush=True)
+        return ok
+    except Exception as exc:
+        print(f"[{room_s}] 下播礼物统计推送异常: {type(exc).__name__}", flush=True)
+        return False
 
 
 def main(argv: list[str] | None = None) -> int:

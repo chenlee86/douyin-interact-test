@@ -433,7 +433,7 @@ import voice_notify
 from standby import Standby
 from telegram_chat import TelegramInbox
 from chat_gifts import ChatGiftBridge, log_chat_gift
-from gift_stats import GiftStatsRecorder
+from gift_stats import GiftStatsRecorder, push_end_summary
 
 SHOW_ON_START = False
 
@@ -442,6 +442,7 @@ async def run_both(targets=ROOMS):
     """一次只打开一个房间，音频中断后恢复检查。"""
     chat = DouyinChat(headless=False)
     offline = dict.fromkeys(targets, 0)
+    active_since: dict[str, float] = {}
     engines = {}
     standby = Standby() if len(targets)>1 else None
     first_round = SHOW_ON_START
@@ -449,6 +450,12 @@ async def run_both(targets=ROOMS):
         offline[room_id] = offline[room_id]+1 if ended else 0
         if offline[room_id] >= 2 and room_id in AUTO_REPLY_ROOMS and os.getenv("DRY_RUN","true")=="false":
             clear_entry(room_id)
+    async def notify_broadcast_ended(room_id):
+        since = active_since.pop(room_id, None)
+        if since is None:
+            return
+        live_allowed = room_id in AUTO_REPLY_ROOMS and os.getenv("DRY_RUN", "true").lower() == "false"
+        await push_end_summary(room_id, since_ts=since, live=live_allowed)
     try:
         while True:
             delay_next = 120
@@ -469,6 +476,8 @@ async def run_both(targets=ROOMS):
                         print("公开页要求验证，暂停后台检查 15 分钟，不弹窗。",flush=True)
                         break
                     if state != "live":
+                        if state == "offline" and room_id in active_since:
+                            await notify_broadcast_ended(room_id)
                         mark_status(room_id,state=="offline")
                         print(f"[{room_id}] 后台检查", "未开播" if state=="offline" else "状态未知", flush=True)
                         continue
@@ -508,9 +517,12 @@ async def run_both(targets=ROOMS):
                             status = "2"
                             break
                     mark_status(room_id,status=="4")
+                    if status == "4" and room_id in active_since:
+                        await notify_broadcast_ended(room_id)
                     if status != "2":
                         print(f"[{room_id}] 暂未开播" if status=="4" else f"[{room_id}] 未确认开播")
                         continue
+                    active_since.setdefault(room_id, time.time())
                     chat.send_confirmed = (room_id in AUTO_REPLY_ROOMS and any(
                         c["name"]=="sessionid" for c in await chat._context.cookies(url)))
                     print(f"[{room_id}] 正在直播", "SPICA 点名与接话自动回复" if chat.send_confirmed else "仅预览")
@@ -537,13 +549,17 @@ async def run_both(targets=ROOMS):
                         tasks.append(asyncio.create_task(chat.inbox.run()))
                     if chat_bridge and chat_bridge.enabled:
                         tasks.append(asyncio.create_task(chat_bridge.run()))
+                    ended_on_page = False
                     try:
                         while not task.done():
                             done,_ = await asyncio.wait({task},timeout=2)
                             if done or await verification.required(chat.page):
                                 break
                             body = await chat.page.locator("body").inner_text(timeout=4000)
-                            if chat.page.url.split("?")[0].rstrip("/") != url or "直播已结束" in body or "已下播" in body:
+                            if "直播已结束" in body or "已下播" in body:
+                                ended_on_page = True
+                                break
+                            if chat.page.url.split("?")[0].rstrip("/") != url:
                                 break
                         if task.done():
                             await task
@@ -559,6 +575,8 @@ async def run_both(targets=ROOMS):
                         if chat_bridge:
                             await chat_bridge.close()
                         chat.inbox = None
+                        if ended_on_page:
+                            await notify_broadcast_ended(room_id)
                 except Exception as error:
                     if chat.page.is_closed():
                         return

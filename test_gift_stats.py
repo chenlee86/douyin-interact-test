@@ -1,8 +1,10 @@
 """Offline unit tests for live-room received gift and sender statistics."""
+import asyncio
 import gzip
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import gift_alert
 import gift_stats
@@ -189,6 +191,112 @@ class TestGiftStats(unittest.TestCase):
 
             self.assertIn("2 位观众", rec.session_line())
             self.assertIn("186 钻", rec.session_line())
+
+    def test_since_ts_isolation_and_cross_midnight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "room-gifts.sqlite3"
+            log_dir = Path(tmp) / "gift-stats"
+            rec = gift_stats.GiftStatsRecorder("41936537131", db_path=db, log_dir=log_dir)
+
+            # 2026-12-28 10:00:00+08:00 (earlier session)
+            ts_morning = 1798423200.0
+            # 2026-12-28 23:50:00+08:00 (late session start)
+            ts_late = 1798473000.0
+            # 2026-12-29 00:10:00+08:00 (after midnight, same session)
+            ts_next_day = 1798474200.0
+
+            def ev(msg_id, uid, display_id, nick, price=10):
+                return gift_stats.RoomGiftEvent(
+                    msg_id=msg_id, gift_id=500, gift_name="星辰", diamond_count=price,
+                    group_count=1, repeat_count=1, combo_count=1, repeat_end=1, group_id=0,
+                    fan_ticket_count=0, uid=uid, short_id="", display_id=display_id, sec_uid="",
+                    nickname=nick, describe="",
+                )
+
+            rec.on_event(ev("m1", "1", "u1", "早场观众", price=100), now=ts_morning)
+            rec.on_event(ev("m2", "2", "u2", "晚场观众", price=20), now=ts_late)
+            rec.on_event(ev("m3", "3", "u3", "跨零点观众", price=30), now=ts_next_day)
+
+            session = gift_stats.summarize(room="41936537131", since_ts=ts_late, db_path=db)
+            self.assertEqual(session["unique_senders"], 2)
+            self.assertEqual(session["total_count"], 2)
+            self.assertEqual(session["total_diamonds"], 50)
+
+            title, body = gift_stats.format_telegram_report(
+                "41936537131", since_ts=ts_late, end_ts=ts_next_day, db_path=db
+            )
+            self.assertIn("qi qi（41936537131）", title)
+            self.assertIn("2026-12-28 23:50 ~ 2026-12-29 00:10", body)
+            self.assertIn("50 钻", body)
+            # Same-day end_ts report should include cumulative line when morning session exists
+            _, body_same_day = gift_stats.format_telegram_report(
+                "41936537131", since_ts=ts_late, end_ts=ts_late + 300, db_path=db
+            )
+            self.assertIn("今日累计：2 位送礼人 · 2 件 · 120 钻", body_same_day)
+
+    def test_telegram_report_empty_and_truncation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "room-gifts.sqlite3"
+            log_dir = Path(tmp) / "gift-stats"
+            ts = 1798440000.0
+            title, body = gift_stats.format_telegram_report(
+                "68518845364", since_ts=ts, end_ts=ts + 600, db_path=db
+            )
+            self.assertIn("期期（68518845364）", title)
+            self.assertIn("本场暂未记录到收到礼物", body)
+            self.assertNotIn("今日累计", body)
+
+            rec = gift_stats.GiftStatsRecorder("68518845364", db_path=db, log_dir=log_dir)
+            for i in range(100):
+                rec.on_event(
+                    gift_stats.RoomGiftEvent(
+                        msg_id=f"big{i}", gift_id=100 + (i % 20),
+                        gift_name=f"超级豪华定制礼物名称_{i % 20}",
+                        diamond_count=100 + i, group_count=1, repeat_count=1,
+                        combo_count=1, repeat_end=1, group_id=0, fan_ticket_count=0,
+                        uid=str(10000 + i), short_id="", display_id=f"very_long_user_id_{i:03d}",
+                        sec_uid="", nickname=f"非常长的观众昵称_{i:03d}_测试截断逻辑", describe="",
+                    ),
+                    now=ts + i,
+                )
+            _, long_body = gift_stats.format_telegram_report(
+                "68518845364", since_ts=ts, end_ts=ts + 600, top=100, db_path=db
+            )
+            self.assertLessEqual(len(long_body), 3700)
+            self.assertIn("完整明细请在本机运行 gift_stats.py 查看", long_body)
+
+    def test_push_end_summary_gating_and_error_handling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "room-gifts.sqlite3"
+            ts = 1798440000.0
+            with patch("monitor.watch.notify", return_value=True) as mock_notify:
+                # Preview mode (DRY_RUN=true) skips notify
+                with patch.dict("os.environ", {"DRY_RUN": "true"}):
+                    ok = asyncio.run(gift_stats.push_end_summary("41936537131", since_ts=ts, live=True, db_path=db))
+                    self.assertFalse(ok)
+                    mock_notify.assert_not_called()
+
+                # live=False skips notify even when DRY_RUN=false
+                with patch.dict("os.environ", {"DRY_RUN": "false"}):
+                    ok = asyncio.run(gift_stats.push_end_summary("41936537131", since_ts=ts, live=False, db_path=db))
+                    self.assertFalse(ok)
+                    mock_notify.assert_not_called()
+
+                # Formal mode sends via Telegram
+                with patch.dict("os.environ", {"DRY_RUN": "false"}):
+                    ok = asyncio.run(gift_stats.push_end_summary("41936537131", since_ts=ts, live=True, db_path=db))
+                    self.assertTrue(ok)
+                    mock_notify.assert_called_once()
+                    args = mock_notify.call_args[0]
+                    self.assertEqual(args[0], "Telegram")
+                    self.assertIn("41936537131", args[1])
+                    self.assertEqual(args[3], "https://live.douyin.com/41936537131")
+
+            # Exceptions from notify are caught safely
+            with patch("monitor.watch.notify", side_effect=RuntimeError("boom")):
+                with patch.dict("os.environ", {"DRY_RUN": "false"}):
+                    ok = asyncio.run(gift_stats.push_end_summary("41936537131", since_ts=ts, live=True, db_path=db))
+                    self.assertFalse(ok)
 
 
 if __name__ == "__main__":

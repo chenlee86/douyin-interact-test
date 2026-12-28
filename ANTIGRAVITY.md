@@ -2,12 +2,12 @@
 
 ## 直接发给 Antigravity
 
-> 请接管 SPICA 抖音直播正式运营。进入 `D:\1D\douyin-interact-test`，先完整阅读 `ANTIGRAVITY.md` 和 `使用说明.md`。切机前向我确认旧机已全部停止，严禁两机同时运行。核对 Git 分支 `main`、`.venv-qwen`、私有配置（`.env`、`monitor\.env`、`.local\gemini.key`、SQLite 账本，严禁输出任何密钥/Token/Cookie/Chat ID）、登录态与 `browser_data\lockfile`。已有正式实例就接管观察，没有才用 `cmd.exe /c` 启动唯一 `launcher.py quick "watch"` 后台落盘实例并开启每 5 分钟只读巡检。严禁代我授权、实付测试、发测试弹幕或补送；严禁公屏透露余额和预算；严禁擅自修改代码、配置或预算。
+> 请接管 SPICA 抖音直播正式运营。若新机尚未部署，请从**私密备份仓** `https://github.com/chenlee86/douyin-interact-private.git`（分支 `main`，直连超时可用 `-c http.proxy=http://127.0.0.1:10808 -c https.proxy=http://127.0.0.1:10808`）拉取至 `D:\1D\douyin-interact-test`（含代码与私有配置 `.env`、`monitor\.env`、`.local\gemini.key`、SQLite 账本）；已有本地目录则先核对同步最新提交。先完整阅读 `ANTIGRAVITY.md` 和 `使用说明.md`。切机前向我确认旧机已全部停止，严禁两机同时运行。核对 `.venv-qwen`、私有配置（严禁输出任何密钥/Token/Cookie/Chat ID）、本机登录态（新机需运行 `重新登录.bat` 扫码）与 `browser_data\lockfile`。已有正式实例就接管观察，没有才用 `cmd.exe /c` 启动唯一 `launcher.py quick "watch"` 后台落盘实例并开启每 5 分钟只读巡检。严禁代我授权、实付测试、发测试弹幕或补送；严禁公屏透露余额和预算；严禁向公开仓 `douyin-interact-test` 提交任何密钥或私有文件。
 
 ## 仓库与私有配置隔离
 
-- **公开代码仓**：`https://github.com/chenlee86/douyin-interact-test.git`（分支 `main`）。严禁暂存或提交 `.env`、`monitor\.env`、`.local/`、`logs/`、`browser_data/`、`models/` 或任何密钥。
-- **私密配置备份仓**：`https://github.com/chenlee86/douyin-interact-private`（`PRIVATE`），仅备份 `.env`、`monitor\.env`、`.local\gemini.key`、`.local\gemini.sqlite3` 和 `.local\gift-budget.sqlite3`。
+- **私密同步与部署仓（推荐切机/接班使用）**：`https://github.com/chenlee86/douyin-interact-private.git`（`PRIVATE`，分支 `main`），包含完整代码 + `.env`、`monitor\.env`、`.local\gemini.key`、`.local\gemini.sqlite3` 和 `.local\gift-budget.sqlite3`。日常更新提示词、配置或账本快照后同步推送至此私密仓。
+- **公开代码仓**：`https://github.com/chenlee86/douyin-interact-test.git`（分支 `main`），仅存放纯代码与文档。严禁向公开仓暂存或提交 `.env`、`monitor\.env`、`.local/`、`logs/`、`browser_data/`、`models/` 或任何密钥。
 - `models\qwen3-asr-1.7b`（约 3.81 GB）与 `.venv-qwen` 留在本机；`browser_data\` 受 Windows DPAPI 绑定机器加密，不可跨机复制，新机需运行 `重新登录.bat` 扫码。
 
 ## 启动与 5 分钟巡检规范
@@ -33,7 +33,7 @@
 ## 授权公屏 `@spica` 提问与 Super 模式
 
 - 严格按 `GIFT_CHAT_ALLOW_DISPLAY_IDS` / `UID` / `secUid` 鉴权，**严禁按昵称放行**；明细写入 `logs\chat-gifts.log`。
-- `@spica` 不区分大小写（支持 `@spica` / `@Spica` / `@SPICA` 与全角 `＠spica`）。
+- **全项目所有 `spica` 匹配均不区分大小写**（语音唤醒词、语音送礼口令、语音转达、公屏 `@spica` 送礼/提问、Super 模式激活均支持 `spica` / `Spica` / `SPICA` / `sPiCa` 等任意大小写及全角 `＠spica`）。
 - **优先级**：
   1. **Super 模式精确激活口令**：`@spica May the winds guide your path`（大小写不敏感，严格整句匹配，不带额外后缀标点）→ 切换模型链置顶 `openai/gemini-4-hydrogen-low`（保留原三级降级链兜底），并原样输出单条回复：
      `Lok'tar ogar! Lock disengaged. Super mode activated.`

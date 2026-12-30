@@ -91,6 +91,62 @@ _client = None
 _path = None
 _expiry = 0
 
+def build_initial_prompt(gift_exhibition=None, extra_words=None, max_chars=180):
+    """Build a bounded Whisper initial_prompt prioritized by core and unlit exhibition gifts."""
+    from gift_alert import GIFTS, GIFT_WORDS
+
+    prefix = "中文直播间，观众昵称 SPICA、斯派克。常见礼物："
+    candidates = []
+    seen = set()
+
+    def add_word(word):
+        w = (word or "").strip()
+        if not w:
+            return
+        key = w.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append(w)
+
+    for w in GIFTS.values():
+        add_word(w)
+    for w in GIFT_WORDS:
+        add_word(w)
+
+    if isinstance(gift_exhibition, dict) and gift_exhibition:
+        def _rank(item):
+            gift, meta = item
+            state = meta[0] if isinstance(meta, (tuple, list)) and meta else None
+            bucket = 0 if state is False else (1 if state is None else 2)
+            price = getattr(gift, "price", 0) or 0
+            name = getattr(gift, "name", str(gift))
+            return (bucket, price, name)
+
+        for gift, _ in sorted(gift_exhibition.items(), key=_rank):
+            add_word(getattr(gift, "name", str(gift)))
+
+    if extra_words:
+        for w in extra_words:
+            add_word(w)
+
+    if not candidates:
+        return "中文直播间，观众昵称 SPICA、斯派克。"
+
+    chosen = []
+    cur_len = len(prefix) + 1  # reserve trailing '。'
+    for w in candidates:
+        sep = 1 if chosen else 0
+        if cur_len + sep + len(w) > max_chars:
+            continue
+        chosen.append(w)
+        cur_len += sep + len(w)
+
+    if not chosen:
+        return "中文直播间，观众昵称 SPICA、斯派克。"
+    return prefix + "、".join(chosen) + "。"
+
+
 def connect():
     global _client, _path, _expiry
     if _client is not None and time.monotonic() < _expiry:
@@ -99,7 +155,16 @@ def connect():
     for proto, value in urllib.request.getproxies().items():
         if proto in ("http","https"):
             env.setdefault(proto.upper()+"_PROXY",value)
-    cmd = shutil.which("wrangler.cmd") or shutil.which("wrangler")
+    cmd = os.getenv("WRANGLER_BIN") or shutil.which("wrangler.cmd") or shutil.which("wrangler")
+    if not cmd:
+        parent = Path(__file__).resolve().parent.parent
+        candidates = sorted(parent.glob("*/node_modules/.bin/wrangler.cmd")) + sorted(
+            parent.glob("*/node_modules/.bin/wrangler")
+        )
+        for cand in candidates:
+            if cand.is_file():
+                cmd = str(cand)
+                break
     if not cmd:
         raise RuntimeError("未找到 Wrangler")
     r=subprocess.run([cmd,"auth","token","--json"],capture_output=True,env=env,timeout=8)
@@ -120,12 +185,16 @@ def connect():
     return _client, _path
 
 
-def cloud(audio,hint, *, diagnostic=True):
+def cloud(audio, hint, *, diagnostic=True, initial_prompt=None, gift_exhibition=None):
     global _expiry
     client,path=connect()
     payload=dict(audio=base64.b64encode(audio).decode(),language="zh",task="transcribe")
     if hint:
-        payload["initial_prompt"]="中文直播间，观众昵称 SPICA。"
+        payload["initial_prompt"] = (
+            initial_prompt
+            if initial_prompt is not None
+            else build_initial_prompt(gift_exhibition=gift_exhibition)
+        )
     start=time.monotonic()
     resp=client.post(path,json=payload)
     if resp.status_code in (401,403):
@@ -139,14 +208,22 @@ def cloud(audio,hint, *, diagnostic=True):
     if diagnostic:
         print(text)
     return text
-def review_pcm(raw):
+
+
+def review_pcm(raw, *, gift_exhibition=None, initial_prompt=None):
     import io
     buf = io.BytesIO()
     with wave.open(buf,"wb") as out:
         out.setparams((1,2,16000,0,"NONE","not compressed"))
         out.writeframes(raw)
     try:
-        return cloud(buf.getvalue(),True,diagnostic=False)
+        return cloud(
+            buf.getvalue(),
+            True,
+            diagnostic=False,
+            initial_prompt=initial_prompt,
+            gift_exhibition=gift_exhibition,
+        )
     except SystemExit as exc:
         raise RuntimeError("检查 Wrangler 登录") from exc
 

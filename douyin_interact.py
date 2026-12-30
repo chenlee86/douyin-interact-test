@@ -338,6 +338,16 @@ def clear_entry(room_id):
 
 MAX_RETRIES = 11  # 首次尝试 + 最多 10 次重连后退出
 
+def _default_headless() -> bool:
+    override = os.getenv("ZHIBO_HEADLESS", "").strip().lower()
+    if override in ("1", "true", "yes"):
+        return True
+    if override in ("0", "false", "no"):
+        return False
+    # 仅无图形环境的 Linux VPS 默认无头；macOS (darwin) 与 Windows 桌面默认保留可见窗口
+    return sys.platform.startswith("linux") and not os.getenv("DISPLAY") and not os.getenv("WAYLAND_DISPLAY")
+
+
 async def run(room_id: str):
     print("=" * 50)
     print("直播语音识别" if LOCAL else "火山 ASR")
@@ -347,7 +357,7 @@ async def run(room_id: str):
     chat = None
     if CHAT_AVAILABLE:
         try:
-            chat = DouyinChat(headless=False)
+            chat = DouyinChat(headless=_default_headless())
             await chat.start()
 
             # 自动处理登录：先尝试已有 cookies，失效则打开页面让用户扫码
@@ -441,7 +451,7 @@ SHOW_ON_START = False
 
 async def run_both(targets=ROOMS):
     """一次只打开一个房间，音频中断后恢复检查。"""
-    chat = DouyinChat(headless=False)
+    chat = DouyinChat(headless=_default_headless())
     offline = dict.fromkeys(targets, 0)
     active_since: dict[str, float] = {}
     engines = {}

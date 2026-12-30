@@ -28,7 +28,18 @@ def check():
     elif cfg.get("LLM_PROVIDER") == "openai":
         keys.extend(["LLM_BASE_URL","LLM_API_KEY"])
     if douyin_interact.LOCAL:
-        print("识别设备",local_asr.gpu().model.device)
+        if local_asr.no_gpu():
+            local_asr.prepare()
+            print("识别模式 无 GPU 纯云端 (Gemini Live + Workers AI)")
+            if os.getenv("WORKERS_AI_ENABLED", "true").lower() != "false":
+                try:
+                    import workers_ai_check
+                    workers_ai_check.connect()
+                    print("Workers AI 备选已就绪")
+                except Exception as exc:
+                    print("Workers AI 备选暂未就绪（可先忽略或运行 wrangler login）:", type(exc).__name__)
+        else:
+            print("识别设备",local_asr.gpu().model.device)
     else:
         keys.extend(["VOLC_APP_ID","VOLC_ACCESS_TOKEN","VOLC_RESOURCE_ID"])
     missing = [k for k in keys if not cfg.get(k)]
@@ -37,14 +48,25 @@ def check():
 
 def start():
     os.environ["DRY_RUN"]="true"
-    if sys.argv[1] == "quick":
+    mode_cmd = sys.argv[1]
+    if mode_cmd in ("nogpu", "cloud"):
+        os.environ["ASR_BACKEND"] = "cuda"
+        os.environ["ZHIBO_NO_GPU"] = "true"
+        os.environ.setdefault("ZHIBO_ASR", "gemini")
+        os.environ.setdefault("WORKERS_AI_ENABLED", "true")
+    elif mode_cmd == "quick":
         os.environ["ASR_BACKEND"] = "cuda"
         os.environ.setdefault("ZHIBO_ASR","gemini")
     import douyin_interact as app
     if os.getenv("AUTO_VOICE_GIFTS") == "true":
         print("正式模式已开启语音实付：1～3000 钻明确口令精确匹配免确认，委婉索礼、谐音或纠错需主播确认，≥3001 钻需本机或 Telegram 同意。两房每天共 40000 钻。preview 禁止赠送。")
-    quick = sys.argv[1]=="quick"
-    arg = sys.argv[2].strip() if quick else input("回车轮询两间、自动回复并按配置送礼，1 或 2 单选，preview 仅预览：").strip()
+    quick = mode_cmd in ("quick", "nogpu", "cloud")
+    if mode_cmd in ("nogpu", "cloud"):
+        arg = sys.argv[2].strip() if len(sys.argv) > 2 else "watch"
+    elif quick:
+        arg = sys.argv[2].strip() if len(sys.argv) > 2 else ""
+    else:
+        arg = input("回车轮询两间、自动回复并按配置送礼，1 或 2 单选，preview 仅预览：").strip()
     silent = arg.lower() == "watch"
     if silent:
         arg = ""
@@ -77,7 +99,11 @@ def start():
 
 try:
     if sys.argv[1]=="check": check()
-    elif sys.argv[1] in ("start","quick"): start()
+    elif sys.argv[1]=="check-nogpu":
+        os.environ["ZHIBO_NO_GPU"] = "true"
+        os.environ.setdefault("ZHIBO_ASR", "gemini")
+        check()
+    elif sys.argv[1] in ("start","quick","nogpu","cloud"): start()
     else:
         from huggingface_hub import snapshot_download
         from local_asr import MODEL, REPO

@@ -1,0 +1,9 @@
+# 无 GPU 服务器 / macOS 纯云端模式精简依赖（不含 torch / transformers / accelerate）
+numpy>=2.0
+webrtcvad-wheels==2.0.14.post1
+httpx==0.29.0
+websockets==15.0.1
+python-dotenv==1.2.4
+playwright==1.66.0
+tzdata>=2025.2
+pypinyin==0.56.0

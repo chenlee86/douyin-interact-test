@@ -84,6 +84,10 @@ def serial_recognize(raw):
         return recognize(raw)
 
 
+def no_gpu():
+    return os.getenv("ZHIBO_NO_GPU", "false").strip().lower() in ("1", "true", "yes")
+
+
 def mode():
     default = "dual" if os.getenv("WORKERS_AI_ENABLED","true").lower()=="true" else "local"
     choice = os.getenv("ZHIBO_ASR", default).strip().lower()
@@ -94,6 +98,12 @@ def mode():
 
 def prepare():
     choice = mode()
+    if no_gpu():
+        if choice in ("local", "dual"):
+            raise RuntimeError("无 GPU 模式仅支持在线识别（ZHIBO_ASR=gemini 或 online），禁止加载本地 Qwen/CUDA")
+        if choice == "gemini":
+            print("无 GPU 纯云端模式：Gemini Live 主转写 + Workers AI 备选（不加载本地 Qwen/CUDA）")
+            return
     if choice == "gemini":
         print("Gemini 实时语音转写，直播音频将发送至 Google，异常时改用本机 Qwen")
     elif choice == "online":
@@ -119,11 +129,42 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
         if on_transcript:
             on_transcript(model, shown)
     choice = mode()
+    started_in_gemini = choice == "gemini"
+    review_pcm = None
     if choice in ("online", "dual"):
         from workers_ai_check import review_pcm
     queue = asyncio.Queue(2)
     loop = asyncio.get_running_loop()
     waiting = False
+    online_failures = 0
+
+    def _get_review_pcm():
+        nonlocal review_pcm
+        if review_pcm is None:
+            from workers_ai_check import review_pcm as _rp
+            review_pcm = _rp
+        return review_pcm
+
+    async def _select_gemini_fallback():
+        if no_gpu():
+            if os.getenv("WORKERS_AI_ENABLED", "true").lower() == "true":
+                try:
+                    from workers_ai_check import connect as _cf_connect
+                    await asyncio.wait_for(asyncio.to_thread(_cf_connect), timeout=10)
+                except Exception as exc:
+                    print(label, "无 GPU 模式：Workers AI 暂不可用，继续在线重试等待 Gemini 恢复", type(exc).__name__, flush=True)
+            print(label, "无 GPU 模式：切换为在线 Workers AI 备选，后台等待 Gemini 恢复", flush=True)
+            return "online"
+        if os.getenv("WORKERS_AI_ENABLED", "true").lower() == "true":
+            try:
+                from workers_ai_check import connect as _cf_connect
+                await asyncio.wait_for(asyncio.to_thread(_cf_connect), timeout=10)
+                print(label, "切换为在线 Workers AI 备选，后台等待 Gemini 恢复", flush=True)
+                return "online"
+            except Exception as exc:
+                print(label, "在线 Workers AI 不可用，改用本地 Qwen", type(exc).__name__, flush=True)
+        print(label, "切换为本地 Qwen，后台等待 Gemini 恢复", flush=True)
+        return "local"
 
     async def wait_voice():
         nonlocal waiting
@@ -139,7 +180,7 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
                     if local is False or match(text):
                         return False
                     if source == "online" or (source == "dual" and local is True):
-                        cloud = await asyncio.to_thread(review_pcm, raw)
+                        cloud = await asyncio.to_thread(_get_review_pcm(), raw, gift_exhibition=gift_exhibition)
                         report("Workers AI", cloud)
                         local = gift_alert.voice_answer(cloud)
                     if local is not None:
@@ -151,6 +192,7 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
             waiting = False
 
     async def consume():
+        nonlocal choice, online_failures
         next_request = 0
         while True:
             started, raw, text, kind, source = await queue.get()
@@ -162,9 +204,16 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
                 if loop.time() < next_request:
                     continue
                 try:
-                    text = await asyncio.to_thread(review_pcm, raw)
+                    text = await asyncio.to_thread(_get_review_pcm(), raw, gift_exhibition=gift_exhibition)
+                    online_failures = 0
                 except Exception as exc:
                     status = getattr(getattr(exc, "response", None), "status_code", None)
+                    online_failures += 1
+                    if started_in_gemini and not no_gpu() and (status in (401, 403, 429) or online_failures >= 3):
+                        print(label, "在线 Workers AI 不可用/限流，降级为本地 Qwen 兜底", status or type(exc).__name__, flush=True)
+                        choice = "local"
+                        next_request = 0
+                        continue
                     delay = 60 if status in (401,403,429) else 5
                     print(label, "在线转写失败", status or type(exc).__name__, delay, "秒后重试")
                     next_request = loop.time()+delay
@@ -175,7 +224,7 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
             elif source == "dual" and kind != "followup" and loop.time() >= next_request:
                 next_request = loop.time()+15
                 try:
-                    cloud = await asyncio.wait_for(asyncio.to_thread(review_pcm,raw),15)
+                    cloud = await asyncio.wait_for(asyncio.to_thread(_get_review_pcm(), raw, gift_exhibition=gift_exhibition),15)
                     report("Workers AI 复核", cloud)
                     if not cloud or candidate(cloud) != "exact":
                         print(label,"云端未确认点名，跳过")
@@ -264,9 +313,8 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
             from gemini_live import transcribe, reconnect
             if await transcribe(ff.stdout, emit):
                 raise ConnectionError("音频流中断")
-            choice = "local"
+            choice = await _select_gemini_fallback()
             ready, resume = asyncio.Event(), asyncio.Event()
-            print(label, "切换为本地 Qwen，后台等待 Gemini 恢复", flush=True)
             retry = asyncio.create_task(reconnect(ff.stdout, emit, ready, resume))
         chunks = phrases(ff.stdout)
         while True:
@@ -276,7 +324,7 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
                     raise ConnectionError("音频流中断")
                 ready.clear()
                 resume.clear()
-                print(label, "切换为本地 Qwen，后台等待 Gemini 恢复", flush=True)
+                choice = await _select_gemini_fallback()
                 retry = asyncio.create_task(reconnect(ff.stdout, emit, ready, resume))
             raw = await asyncio.to_thread(next, chunks, None)
             if raw is None:

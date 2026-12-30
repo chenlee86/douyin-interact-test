@@ -196,9 +196,10 @@ class TestMultiGifts(unittest.TestCase):
                 self.assertTrue(auto_gifts.budget(self.room, g5, reserve=True, count=1, skip_cooldown=False))
                 self.assertFalse(auto_gifts.budget(self.room, self.fw.with_count(1), reserve=False, skip_cooldown=False))
                 self.assertTrue(auto_gifts.budget(self.room, g5, reserve=True, count=1, skip_cooldown=True))
-                self.assertEqual(auto_gifts.budget(self.room, g5, remaining=True), 10000 - 398)
+                self.assertEqual(auto_gifts.budget(self.room, g5, remaining=True), auto_gifts.DAILY_LIMIT - 398)
                 # Daily cap enforced on total_price
-                self.assertFalse(auto_gifts.budget(self.room, self.big.with_count(10), skip_cooldown=True))
+                over_cap = Gift("超级大礼", 9002, auto_gifts.DAILY_LIMIT // 2 + 1).with_count(2)
+                self.assertFalse(auto_gifts.budget(self.room, over_cap, skip_cooldown=True))
                 # 11th unit rejected
                 self.assertFalse(auto_gifts.budget(self.room, self.fw.with_count(11), skip_cooldown=True))
 

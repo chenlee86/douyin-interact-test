@@ -301,6 +301,88 @@ class TestChatGifts(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_super_mode_activation_and_split_reply(self):
+        expected_reply = "愿风指引你的道路 Lock disengaged. Apex mode activated."
+        self.assertEqual(chat_gifts.SUPER_ACTIVATION_REPLY, expected_reply)
+
+        for msg in (
+            "@spica Elune light your path",
+            "@SPICA   elune   light   your   path.",
+            "@Spica, Elune light your path!",
+            "＠spica：Elune light your path！",
+        ):
+            body = chat_gifts.extract_spica_mention(msg)
+            self.assertIsNotNone(body, msg)
+            self.assertTrue(chat_gifts.is_super_activate(body), msg)
+
+        for old_or_bad in (
+            "@spica May the winds guide your path",
+            "@spica Elune light your path now",
+            "@other Elune light your path",
+        ):
+            body = chat_gifts.extract_spica_mention(old_or_bad)
+            self.assertFalse(bool(body and chat_gifts.is_super_activate(body)), old_or_bad)
+
+        class DummyPage:
+            url = "https://live.douyin.com/41936537131"
+
+        class DummyChat:
+            page = DummyPage()
+            send_confirmed = True
+            self_nickname = "Spica"
+            gift_catalog = self.catalog
+            gift_exhibition = self.hall
+
+            def __init__(self):
+                self.sent = []
+
+            async def send_message(self, text):
+                self.sent.append(text)
+                return True
+
+        class DummyEngine:
+            def __init__(self):
+                self.activated = 0
+
+            def activate_super_mode(self):
+                self.activated += 1
+                return True, "openai/gemini-4-hydrogen-low"
+
+        async def scenario():
+            with tempfile.TemporaryDirectory() as td:
+                tmp_log = Path(td) / "chat-gifts.log"
+                chat = DummyChat()
+                eng = DummyEngine()
+                with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
+                     patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002", "DRY_RUN": "false"}), \
+                     patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
+                    bridge = ChatGiftBridge("41936537131", chat, llm_engine=eng)
+                    bridge.ready_at = 0
+
+                    # Unauthorized sender must not activate.
+                    ev_unauth = ChatEvent("u1", "1", "2", "stranger", "", "Spica", "@spica Elune light your path")
+                    bridge.on_event(ev_unauth, source="ws")
+                    await asyncio.sleep(0.05)
+                    self.assertEqual(eng.activated, 0)
+                    self.assertEqual(chat.sent, [])
+
+                    # Authorized sender activates and sends split chunks.
+                    ev_ok = ChatEvent("a1", "1", "2", "chenli3002", "", "小号", "@spica Elune light your path")
+                    bridge.on_event(ev_ok, source="ws")
+                    await asyncio.sleep(2.1)
+                    self.assertEqual(eng.activated, 1)
+                    self.assertEqual(chat.sent, [
+                        "愿风指引你的道路",
+                        "Lock disengaged. Apex mode activated.",
+                    ])
+                    self.assertTrue(all(len(s) <= 48 for s in chat.sent), chat.sent)
+                    self.assertEqual(" ".join(chat.sent), expected_reply)
+                    await bridge.close()
+                    text = tmp_log.read_text(encoding="utf-8")
+                    self.assertIn("Apex/Super 模式激活播报", text)
+
+        asyncio.run(scenario())
+
     def test_mute_and_resume_commands(self):
         self.assertTrue(chat_gifts.is_mute_command("闭嘴"))
         self.assertTrue(chat_gifts.is_mute_command("闭嘴！"))
@@ -372,6 +454,163 @@ class TestChatGifts(unittest.TestCase):
                     self.assertEqual(fake_llm.ask_chat.call_count, 1)
                     self.assertIn("s 好的，测试回答", chat.sent)
                     await bridge.close()
+
+        asyncio.run(scenario())
+
+    def test_flush_memory_command_refused(self):
+        expected_reply = "Command rejected. Memory flush denied."
+        self.assertEqual(chat_gifts.FLUSH_MEMORY_REPLY, expected_reply)
+        self.assertLessEqual(len(expected_reply), 48)
+
+        for msg in (
+            "@spica flush-memory",
+            "@SPICA flush-memory!",
+            "@Spica flush memory.",
+            "＠spica：flush_memory！",
+        ):
+            body = chat_gifts.extract_spica_mention(msg)
+            self.assertIsNotNone(body, msg)
+            self.assertTrue(chat_gifts.is_flush_memory_command(body), msg)
+
+        for bad in (
+            "@spica flush-memory now",
+            "@spica what is flush-memory",
+            "@other flush-memory",
+        ):
+            body = chat_gifts.extract_spica_mention(bad)
+            self.assertFalse(bool(body and chat_gifts.is_flush_memory_command(body)), bad)
+
+        class DummyPage:
+            url = "https://live.douyin.com/41936537131"
+
+        class DummyChat:
+            page = DummyPage()
+            send_confirmed = True
+            reply_muted = False
+            self_nickname = "Spica"
+            gift_catalog = self.catalog
+            gift_exhibition = self.hall
+
+            def __init__(self):
+                self.sent = []
+
+            async def send_message(self, text):
+                self.sent.append(text)
+                return True
+
+        async def scenario():
+            with tempfile.TemporaryDirectory() as td:
+                tmp_log = Path(td) / "chat-gifts.log"
+                chat = DummyChat()
+                fake_llm = type("L", (), {"ask_chat": AsyncMock(return_value="should not be called")})()
+                with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
+                     patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002", "DRY_RUN": "false"}), \
+                     patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
+                    bridge = ChatGiftBridge("41936537131", chat, llm_engine=fake_llm)
+                    bridge.ready_at = 0
+                    bridge._qa_history = [("q1", "a1")]
+
+                    # Unauthorized sender must be ignored.
+                    bridge.on_event(ChatEvent("u1", "1", "2", "stranger", "", "Spica", "@spica flush-memory"))
+                    await asyncio.sleep(0.05)
+                    self.assertEqual(chat.sent, [])
+                    self.assertEqual(fake_llm.ask_chat.call_count, 0)
+
+                    # Authorized sender gets fixed English refusal without LLM call or clearing history.
+                    bridge.on_event(ChatEvent("f1", "1", "2", "chenli3002", "", "小号", "@spica flush-memory"))
+                    await asyncio.sleep(0.05)
+                    self.assertEqual(chat.sent, [expected_reply])
+                    self.assertEqual(fake_llm.ask_chat.call_count, 0)
+                    self.assertEqual(bridge._qa_history, [("q1", "a1")])
+                    await bridge.close()
+                    text = tmp_log.read_text(encoding="utf-8")
+                    self.assertIn("flush-memory 拒绝回复", text)
+
+        asyncio.run(scenario())
+
+    def test_static_mode_restores_default(self):
+        self.assertEqual(chat_gifts.STATIC_MODE_REPLY, "static mode")
+        for msg in (
+            "@spica static mode",
+            "@SPICA   static   mode.",
+            "@Spica, Static Mode!",
+            "＠spica：static-mode！",
+        ):
+            body = chat_gifts.extract_spica_mention(msg)
+            self.assertIsNotNone(body, msg)
+            self.assertTrue(chat_gifts.is_static_mode_command(body), msg)
+
+        for bad in (
+            "@spica static mode now",
+            "@spica what is static mode",
+            "@other static mode",
+        ):
+            body = chat_gifts.extract_spica_mention(bad)
+            self.assertFalse(bool(body and chat_gifts.is_static_mode_command(body)), bad)
+
+        class DummyPage:
+            url = "https://live.douyin.com/41936537131"
+
+        class DummyChat:
+            page = DummyPage()
+            send_confirmed = True
+            reply_muted = False
+            self_nickname = "Spica"
+            gift_catalog = self.catalog
+            gift_exhibition = self.hall
+
+            def __init__(self):
+                self.sent = []
+
+            async def send_message(self, text):
+                self.sent.append(text)
+                return True
+
+        class DummyEngine:
+            def __init__(self):
+                self.super_mode = True
+                self.ask_chat = AsyncMock(return_value="should not be called")
+
+            def deactivate_super_mode(self):
+                if not self.super_mode:
+                    return False
+                self.super_mode = False
+                return True
+
+        async def scenario():
+            with tempfile.TemporaryDirectory() as td:
+                tmp_log = Path(td) / "chat-gifts.log"
+                chat = DummyChat()
+                eng = DummyEngine()
+                with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
+                     patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002", "DRY_RUN": "false"}), \
+                     patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
+                    bridge = ChatGiftBridge("41936537131", chat, llm_engine=eng)
+                    bridge.ready_at = 0
+
+                    # Unauthorized sender must not deactivate super mode.
+                    bridge.on_event(ChatEvent("u1", "1", "2", "stranger", "", "Spica", "@spica static mode"))
+                    await asyncio.sleep(0.05)
+                    self.assertTrue(eng.super_mode)
+                    self.assertEqual(chat.sent, [])
+
+                    # Authorized sender restores default chain and replies "static mode".
+                    bridge.on_event(ChatEvent("s1", "1", "2", "chenli3002", "", "小号", "@spica static mode"))
+                    await asyncio.sleep(0.05)
+                    self.assertFalse(eng.super_mode)
+                    self.assertEqual(chat.sent, ["static mode"])
+                    self.assertEqual(eng.ask_chat.call_count, 0)
+
+                    # Idempotent when already in default mode.
+                    bridge.on_event(ChatEvent("s2", "1", "2", "chenli3002", "", "小号", "@spica static mode"))
+                    await asyncio.sleep(0.05)
+                    self.assertFalse(eng.super_mode)
+                    self.assertEqual(chat.sent, ["static mode", "static mode"])
+                    self.assertEqual(eng.ask_chat.call_count, 0)
+                    await bridge.close()
+                    text = tmp_log.read_text(encoding="utf-8")
+                    self.assertIn("已退出 Apex/Super 模式，恢复默认模型链", text)
+                    self.assertIn("当前已是默认模型链", text)
 
         asyncio.run(scenario())
 

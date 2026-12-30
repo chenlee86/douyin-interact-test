@@ -24,12 +24,20 @@ DEFAULT_MENTIONS = (
     "spica", "spika", "spiker", "spider",
     "机器人", "斯派克", "斯皮卡", "斯派卡", "斯迈克", "思必卡",
 )
-SUPER_ACTIVATE_RE = re.compile(r"^May\s+the\s+winds\s+guide\s+your\s+path$", re.I)
-SUPER_ACTIVATION_REPLY = "Lok'tar ogar! Lock disengaged. Super mode activated."
+SUPER_ACTIVATE_RE = re.compile(r"^Elune\s+light\s+your\s+path[.!。！]*$", re.I)
+SUPER_ACTIVATION_LINES = (
+    "愿风指引你的道路",
+    "Lock disengaged. Apex mode activated.",
+)
+SUPER_ACTIVATION_REPLY = " ".join(SUPER_ACTIVATION_LINES)
 MUTE_CMD_RE = re.compile(r"^闭嘴[!！。.~～]*$")
 RESUME_CMD_RE = re.compile(r"^开工[!！。.~～]*$")
 MUTE_REPLY = "s收到，先闭麦旁听"
 RESUME_REPLY = "s开工啦"
+FLUSH_MEMORY_RE = re.compile(r"^flush[-\s_]+memory[.!。！]*$", re.I)
+FLUSH_MEMORY_REPLY = "Command rejected. Memory flush denied."
+STATIC_MODE_RE = re.compile(r"^static[-\s]+mode[.!。！]*$", re.I)
+STATIC_MODE_REPLY = "static mode"
 
 _CANCEL_RE = re.compile(r"不行|别送|不要送|不用送|算了|取消")
 _UNIT_CLASS = r"[个件颗朵根瓶杯只张份]"
@@ -510,6 +518,14 @@ def is_resume_command(body: str) -> bool:
     return bool(RESUME_CMD_RE.fullmatch((body or "").strip()))
 
 
+def is_flush_memory_command(body: str) -> bool:
+    return bool(FLUSH_MEMORY_RE.fullmatch((body or "").strip()))
+
+
+def is_static_mode_command(body: str) -> bool:
+    return bool(STATIC_MODE_RE.fullmatch((body or "").strip()))
+
+
 def split_chat_lines(text: str, limit: int = 48, max_lines: int = 5) -> list[str]:
     """Split a longer answer into balanced Douyin-safe chunks (<= limit chars each)."""
     text = re.sub(r"\s+", " ", (text or "").strip())
@@ -668,6 +684,18 @@ class ChatGiftBridge:
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
             return
+        if spica_body and is_flush_memory_command(spica_body):
+            log_chat_gift(self.room, f"收到并拒绝公屏 flush-memory 指令 {sender}")
+            task = self.loop.create_task(self._handle_flush_memory(sender))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            return
+        if spica_body and is_static_mode_command(spica_body):
+            log_chat_gift(self.room, f"收到公屏 static mode 恢复默认指令 {sender}")
+            task = self.loop.create_task(self._handle_static_mode(sender))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            return
         key = parse_chat_gift(
             event.content,
             getattr(self.chat, "gift_catalog", {}),
@@ -680,7 +708,7 @@ class ChatGiftBridge:
             task = self.loop.create_task(self._dispatch(key, sender))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
-            if (os.getenv("AUTO_VOICE_GIFTS", "false").lower() != "true"
+            if ((os.getenv("AUTO_VOICE_GIFTS", "false").lower() != "true" or gift_alert.is_gift_restricted(key))
                     and self.llm_engine is not None
                     and not getattr(self.chat, "reply_muted", False)):
                 reply_task = self.loop.create_task(self._handle_question(spica_body or event.content, sender))
@@ -790,14 +818,53 @@ class ChatGiftBridge:
                 log_chat_gift(self.room, f"Super 模式切换失败：{label}")
                 return
             log_chat_gift(self.room, f"Super 模式已激活 ({label})，触发者 {sender}")
+            lines = SUPER_ACTIVATION_LINES
             if await self._is_live_ready():
-                submitted = await self.chat.send_message(SUPER_ACTIVATION_REPLY)
+                sent_ok = 0
+                statuses = []
+                for idx, line in enumerate(lines):
+                    if idx > 0:
+                        await asyncio.sleep(0.9)
+                    submitted = await self.chat.send_message(line)
+                    statuses.append("已按回车" if submitted else "未提交")
+                    if not submitted:
+                        break
+                    sent_ok += 1
                 log_chat_gift(
                     self.room,
-                    f"Super 模式激活播报：{SUPER_ACTIVATION_REPLY} -> {'已按回车' if submitted else '未提交'}",
+                    f"Apex/Super 模式激活播报（{sent_ok}/{len(lines)} 条: {','.join(statuses)}）: {SUPER_ACTIVATION_REPLY}",
                 )
             else:
-                log_chat_gift(self.room, f"[仅预览] {SUPER_ACTIVATION_REPLY}")
+                log_chat_gift(self.room, f"[仅预览 {len(lines)} 条] " + " | ".join(lines))
+
+    async def _handle_flush_memory(self, sender: str):
+        async with self._qa_lock:
+            reply = FLUSH_MEMORY_REPLY
+            if await self._is_live_ready():
+                submitted = await self.chat.send_message(reply)
+                log_chat_gift(
+                    self.room,
+                    f"公屏 @SPICA flush-memory 拒绝回复（{sender}）：{reply} -> {'已按回车' if submitted else '未提交'}",
+                )
+            else:
+                log_chat_gift(self.room, f"[仅预览] 公屏 @SPICA flush-memory 拒绝回复（{sender}）：{reply}")
+
+    async def _handle_static_mode(self, sender: str):
+        async with self._qa_lock:
+            was_super = bool(self.llm_engine and self.llm_engine.deactivate_super_mode())
+            reply = STATIC_MODE_REPLY
+            state_note = "已退出 Apex/Super 模式，恢复默认模型链" if was_super else "当前已是默认模型链"
+            if await self._is_live_ready():
+                submitted = await self.chat.send_message(reply)
+                log_chat_gift(
+                    self.room,
+                    f"公屏 @SPICA static mode（{sender}，{state_note}）：{reply} -> {'已按回车' if submitted else '未提交'}",
+                )
+            else:
+                log_chat_gift(
+                    self.room,
+                    f"[仅预览] 公屏 @SPICA static mode（{sender}，{state_note}）：{reply}",
+                )
 
     async def _handle_question(self, question: str, sender: str):
         async with self._qa_lock:

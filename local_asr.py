@@ -190,6 +190,7 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
                     await handle(text)
                 continue
             gifts_locked = os.getenv("AUTO_VOICE_GIFTS", "false").lower() != "true"
+            allow_only = gift_alert.active_gift_allowlist()
             cloud_gift = match(cloud)
             gift = first_gift or match(text) or cloud_gift
             if gift:
@@ -202,9 +203,10 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
                         await on_gift(gift, source, wait_voice)
                     else:
                         await on_gift(gift, source)
-                if not (gifts_locked and candidate(text) and loop.time()-started <= 20):
+                gift_declined = gifts_locked or gift_alert.is_gift_restricted(gift)
+                if not (gift_declined and candidate(text) and loop.time()-started <= 20):
                     continue
-            elif "送我" in text and "礼物" in text and not gifts_locked:
+            elif "送我" in text and "礼物" in text and not gifts_locked and (not allow_only or any(name in gift_alert.normalize(text) for name in allow_only)):
                 print(label, "礼物口令未精确匹配，不送礼、不回复")
                 continue
             if candidate(text) and loop.time()-started <= 20:

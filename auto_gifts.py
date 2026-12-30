@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sqlite3
 import verification
-from gift_alert import Gift, HallGift, balance, gift_options, AUTO_MAX, MAX_MULTI_QTY
+from gift_alert import Gift, HallGift, balance, gift_options, is_gift_restricted, AUTO_MAX, MAX_MULTI_QTY
 import time
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 ROOMS = {"41936537131": "qiqi", "68518845364": "期期"}
 NAMES = {"badge": ("粉丝团灯牌", "粉丝灯牌"), "heart": ("小心心",)}
 DB = Path(__file__).resolve().parent / ".local" / "gift-budget.sqlite3"
-DAILY_LIMIT = 10000
+DAILY_LIMIT = 40000
 HEART_GAP = 60
 BLOCKS = ("加入粉丝团","开通粉丝团","自动续费","自动点亮","直播已结束","已下播","余额不足",
           "请先登录","安全验证","确认支付","确认赠送","支付密码","钻石不足","请充值")
@@ -35,6 +35,7 @@ def permitted(chat, room, kind, *, check_hall=True):
         base = kind.unit()
         enabled = (os.getenv("AUTO_VOICE_GIFTS") == "true" and kind.id > 0 and kind.price > 0
                    and 1 <= kind.count <= MAX_MULTI_QTY
+                   and not is_gift_restricted(kind)
                    and gift_options(chat.gift_catalog, kind.name) == {base})
     else:
         enabled = kind in NAMES and os.getenv("AUTO_"+kind.upper(),"false").lower()=="true"

@@ -430,6 +430,7 @@ ROOMS = ("41936537131", "68518845364")
 
 import verification
 import voice_notify
+import gift_alert
 from standby import Standby
 from telegram_chat import TelegramInbox
 from chat_gifts import ChatGiftBridge, log_chat_gift
@@ -677,7 +678,9 @@ async def _run_once(room_id: str, chat, llm_engine=None):
         source = ""
 
         prompt = wake_prompt(txt)
+        allow_only = gift_alert.active_gift_allowlist()
         if (os.getenv("AUTO_VOICE_GIFTS", "false").lower() == "true"
+                and (not allow_only or any(name in gift_alert.normalize(prompt) for name in allow_only))
                 and re.search(r"SPICA[\s,、。.!！]*(?:送我|给我送|送)(?:[一二两俩三四五六七八九十百千万]+|\d+)?[个颗件朵根瓶杯只张份]", prompt, re.I)):
             clear_followup()
             status = "索礼语句未完整匹配，未送礼、未回复"

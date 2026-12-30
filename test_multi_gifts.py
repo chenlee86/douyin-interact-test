@@ -363,6 +363,117 @@ class TestMultiGifts(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_gift_allow_only_date_scoped_decline(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        import auto_gifts
+        import chat_gifts
+        import llm_engine
+
+        ts_today = datetime(2026, 12, 30, 18, 30, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp()
+        ts_next = datetime(2026, 12, 31, 0, 1, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp()
+        heart = gift_alert.PINNED_HEART
+        fw = self.fw
+        hall_fw = HallGift("礼花筒", 6001, 199)
+        catalog = {**self.catalog, "小心心": {heart}}
+        hall = {**self.hall}
+
+        with patch.dict(os.environ, {
+            "GIFT_ALLOW_ONLY": "小心心",
+            "GIFT_ALLOW_ONLY_DATE": "2026-12-30",
+            "AUTO_VOICE_GIFTS": "true",
+            "DRY_RUN": "false",
+        }):
+            self.assertEqual(gift_alert.active_gift_allowlist(now=ts_today), ("小心心",))
+            self.assertFalse(gift_alert.is_gift_restricted(heart, now=ts_today))
+            self.assertTrue(gift_alert.is_gift_restricted(fw, now=ts_today))
+            self.assertTrue(gift_alert.is_gift_restricted(hall_fw, now=ts_today))
+            self.assertTrue(gift_alert.is_gift_restricted("gift:大啤酒", now=ts_today))
+            self.assertFalse(gift_alert.is_gift_restricted("gift:小心心", now=ts_today))
+            self.assertTrue(gift_alert.is_gift_restricted("multi:小心心×15", now=ts_today))
+
+            # Auto-expires the next day (Asia/Shanghai)
+            self.assertEqual(gift_alert.active_gift_allowlist(now=ts_next), ())
+            self.assertFalse(gift_alert.is_gift_restricted(fw, now=ts_next))
+
+            async def run():
+                page = _FakePage(self.room, "礼花筒 199钻 赠送", [])
+                chat = _FakeChat(self.room, catalog, hall, page)
+                with patch("gift_alert.time.time", return_value=ts_today):
+                    self.assertTrue(auto_gifts.permitted(chat, self.room, heart))
+                    self.assertFalse(auto_gifts.permitted(chat, self.room, fw))
+                    self.assertFalse(auto_gifts.permitted(chat, self.room, hall_fw))
+
+                    # 1. gift_alert.notify declines non-heart gift without attempting send
+                    sent_api = []
+
+                    class _FakeResp:
+                        is_success = True
+                        def json(self):
+                            return {"ok": True, "result": {"message_id": 123}}
+
+                    class _FakeClient:
+                        def __init__(self, *a, **kw):
+                            pass
+                        async def __aenter__(self):
+                            return self
+                        async def __aexit__(self, *a):
+                            pass
+                        async def post(self, url, json=None):
+                            method = url.rsplit("/", 1)[-1]
+                            sent_api.append((method, json or {}))
+                            return _FakeResp()
+
+                    gift_alert._next_alert.clear()
+                    with patch.object(gift_alert.httpx, "AsyncClient", _FakeClient), \
+                         patch.object(gift_alert, "balance", new_callable=AsyncMock, return_value=10000), \
+                         patch.object(auto_gifts, "attempt", new_callable=AsyncMock) as mock_attempt, \
+                         patch.dict(os.environ, {"TG_BOT_TOKEN": "tok", "TG_CHAT_ID": "1"}):
+                        await gift_alert.notify(self.room, fw.with_count(5), "gemini", live=True, chat=chat, catalog=catalog)
+                    self.assertEqual(mock_attempt.call_count, 0)
+                    self.assertTrue(any("今日仅允许赠送小心心，已转普通回复委婉拒绝" in p.get("text", "") for m, p in sent_api if m == "sendMessage"))
+
+                    # 2. ChatGiftBridge triggers polite decline ONLY for restricted gift
+                    fake_llm = type("L", (), {"ask_chat": AsyncMock(return_value="s 今天只带了小心心")})()
+                    with tempfile.TemporaryDirectory() as td:
+                        tmp_log = Path(td) / "chat-gifts.log"
+                        with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
+                             patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002"}), \
+                             patch.object(chat_gifts.gift_alert, "notify", new_callable=AsyncMock) as mock_notify, \
+                             patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
+                            bridge = chat_gifts.ChatGiftBridge(self.room, chat, llm_engine=fake_llm)
+                            bridge.ready_at = 0
+                            bridge.on_event(chat_gifts.ChatEvent("r1", "1", "2", "chenli3002", "", "小号", "@spica 送五个礼花筒"))
+                            await asyncio.sleep(0.05)
+                            self.assertEqual(mock_notify.call_count, 1)
+                            self.assertEqual(fake_llm.ask_chat.call_count, 1)
+                            bridge.on_event(chat_gifts.ChatEvent("r2", "1", "2", "chenli3002", "", "小号", "@spica 送小心心"))
+                            await asyncio.sleep(0.05)
+                            self.assertEqual(mock_notify.call_count, 2)
+                            self.assertEqual(fake_llm.ask_chat.call_count, 1)
+                            await bridge.close()
+
+                    # 3. Prompts inject allowlist guidance in normal, ask_chat normal, and ask_chat super modes
+                    seen_systems = []
+
+                    class _FakeProv:
+                        async def generate(self, prompt, system_prompt=None, accept=None):
+                            seen_systems.append(system_prompt or "")
+                            return "今天只带了小心心"
+
+                    eng = llm_engine.LLMReplyGenerator(provider="openai", model="dummy")
+                    eng._available = True
+                    eng._provider = _FakeProv()
+                    await eng._spica_reply("Hi SPICA 送我五个礼花筒", [])
+                    await eng.ask_chat("送我礼花筒")
+                    eng.super_mode = True
+                    await eng.ask_chat("send me a rocket")
+                    self.assertIn("今天只送小心心", seen_systems[0])
+                    self.assertIn("今天只送小心心", seen_systems[1])
+                    self.assertIn("Today only these gifts are allowed: 小心心", seen_systems[2])
+
+            asyncio.run(run())
+
 
 if __name__ == "__main__":
     unittest.main()

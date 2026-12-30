@@ -1,12 +1,14 @@
 """严格解析礼物口令，通知与实际赠送分离。"""
 import asyncio
 from collections import Counter
+from datetime import datetime
 from difflib import SequenceMatcher
 import os
 from typing import NamedTuple
 import re
 import time
 import unicodedata
+from zoneinfo import ZoneInfo
 
 import httpx
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
@@ -73,6 +75,40 @@ class Gift(NamedTuple):
 def normalize(text):
     text = unicodedata.normalize("NFKC", text or "").lower()
     return re.sub(r"[\s.,!。·、]+", "", text)
+
+
+def active_gift_allowlist(*, now: float | None = None) -> tuple[str, ...]:
+    raw = (os.getenv("GIFT_ALLOW_ONLY") or "").strip()
+    if not raw:
+        return ()
+    limit_date = (os.getenv("GIFT_ALLOW_ONLY_DATE") or "").strip()
+    if limit_date:
+        ts = time.time() if now is None else now
+        today_str = datetime.fromtimestamp(ts, ZoneInfo("Asia/Shanghai")).date().isoformat()
+        if today_str != limit_date:
+            return ()
+    items = []
+    for part in re.split(r"[,，;；\s]+", raw):
+        name = normalize(part)
+        if name and name not in items:
+            items.append(name)
+    return tuple(items)
+
+
+def is_gift_restricted(gift, *, now: float | None = None) -> bool:
+    allow = active_gift_allowlist(now=now)
+    if not allow:
+        return False
+    if isinstance(gift, Gift):
+        return normalize(gift.name) not in allow
+    if isinstance(gift, str):
+        if gift == "heart":
+            return normalize("小心心") not in allow
+        if gift.startswith("gift:"):
+            return normalize(gift.removeprefix("gift:")) not in allow
+        if gift.startswith("multi:"):
+            return True
+    return True
 
 
 PINNED_HEART = Gift("小心心", 463, 1)
@@ -576,7 +612,10 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None, sende
 
             stop = ""
             if not isinstance(key, Gift) or not permitted(chat, room, key):
-                if isinstance(key, Gift) and os.getenv("AUTO_VOICE_GIFTS", "false").lower() != "true":
+                if isinstance(key, Gift) and is_gift_restricted(key):
+                    allowed_desc = "/".join(active_gift_allowlist())
+                    stop = f"今日仅允许赠送{allowed_desc}，已转普通回复委婉拒绝，未送礼、未扣钻。"
+                elif isinstance(key, Gift) and os.getenv("AUTO_VOICE_GIFTS", "false").lower() != "true":
                     stop = "当前送礼已锁定，已转普通回复委婉拒绝，未送礼、未扣钻。"
                 else:
                     stop = "仅提醒，未送礼、未扣钻。"

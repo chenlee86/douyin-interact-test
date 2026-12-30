@@ -109,7 +109,7 @@ class TelegramInbox:
                         except Exception as exc:
                             status = f"提交状态未知，不重试（{type(exc).__name__}）。"
                         print(f"[{self.room}] Telegram 转发：{status}", flush=True)
-                        await api("sendMessage", chat_id=self.group, text=f"SPICA 转发 · {self.room}\n{status}",
+                        await api("sendMessage", chat_id=self.group, text=f"BOT 转发 · {self.room}\n{status}",
                                   reply_parameters={"message_id": msg["message_id"]})
                     delay = 2
                     if updates and not dedicated:

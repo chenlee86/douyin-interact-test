@@ -13,7 +13,7 @@ URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v
 SETUP = {"setup": {
     "model": "models/gemini-transcribe-live-1",
     "generationConfig": {"responseModalities": ["TEXT"]},
-    "inputAudioTranscription": {"languageCodes": ["cmn-Hans-CN"], "customVocabulary": ["SPICA", "斯派克", "小心心", *GIFT_WORDS]},
+    "inputAudioTranscription": {"languageCodes": ["cmn-Hans-CN"], "customVocabulary": ["BOT", "助手", "小心心", *GIFT_WORDS]},
 }}
 ROTATE = 540
 MAX_SESSIONS = 60

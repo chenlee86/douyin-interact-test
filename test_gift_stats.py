@@ -129,7 +129,7 @@ class TestGiftStats(unittest.TestCase):
             fake_chat = type("C", (), {
                 "gift_catalog": {"棒棒糖": {gift_alert.Gift("棒棒糖", 2001, 9)}}
             })()
-            rec = gift_stats.GiftStatsRecorder("41936537131", fake_chat, db_path=db, log_dir=log_dir)
+            rec = gift_stats.GiftStatsRecorder("10000000001", fake_chat, db_path=db, log_dir=log_dir)
             base_ts = 1798440000.0  # 2026-12-28 14:40:00+08:00
 
             def ev(**kw):
@@ -165,7 +165,7 @@ class TestGiftStats(unittest.TestCase):
                 uid="1002", display_id="bob", nickname="鲍勃",
             ), now=base_ts), 10)
 
-            summary = gift_stats.summarize(day="2026-12-28", room="41936537131", db_path=db)
+            summary = gift_stats.summarize(day="2026-12-28", room="10000000001", db_path=db)
             self.assertEqual(summary["unique_senders"], 2)
             self.assertEqual(summary["total_count"], 26)
             self.assertEqual(summary["total_diamonds"], 6 * 1 + 20 * 9)  # 186
@@ -185,7 +185,7 @@ class TestGiftStats(unittest.TestCase):
             self.assertIn("鲍勃(@bob)", text)
             self.assertIn("爱丽丝(@alice)", text)
 
-            log_file = log_dir / "2026-12-28_41936537131.log"
+            log_file = log_dir / "2026-12-28_10000000001.log"
             self.assertTrue(log_file.exists())
             self.assertIn("棒棒糖 × 10（90 钻）", log_file.read_text(encoding="utf-8"))
 
@@ -196,7 +196,7 @@ class TestGiftStats(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "room-gifts.sqlite3"
             log_dir = Path(tmp) / "gift-stats"
-            rec = gift_stats.GiftStatsRecorder("41936537131", db_path=db, log_dir=log_dir)
+            rec = gift_stats.GiftStatsRecorder("10000000001", db_path=db, log_dir=log_dir)
 
             # 2026-12-28 10:00:00+08:00 (earlier session)
             ts_morning = 1798423200.0
@@ -217,20 +217,20 @@ class TestGiftStats(unittest.TestCase):
             rec.on_event(ev("m2", "2", "u2", "晚场观众", price=20), now=ts_late)
             rec.on_event(ev("m3", "3", "u3", "跨零点观众", price=30), now=ts_next_day)
 
-            session = gift_stats.summarize(room="41936537131", since_ts=ts_late, db_path=db)
+            session = gift_stats.summarize(room="10000000001", since_ts=ts_late, db_path=db)
             self.assertEqual(session["unique_senders"], 2)
             self.assertEqual(session["total_count"], 2)
             self.assertEqual(session["total_diamonds"], 50)
 
             title, body = gift_stats.format_telegram_report(
-                "41936537131", since_ts=ts_late, end_ts=ts_next_day, db_path=db
+                "10000000001", since_ts=ts_late, end_ts=ts_next_day, db_path=db
             )
-            self.assertIn("qi qi（41936537131）", title)
+            self.assertIn("主播1（10000000001）", title)
             self.assertIn("2026-12-28 23:50 ~ 2026-12-29 00:10", body)
             self.assertIn("50 钻", body)
             # Same-day end_ts report should include cumulative line when morning session exists
             _, body_same_day = gift_stats.format_telegram_report(
-                "41936537131", since_ts=ts_late, end_ts=ts_late + 300, db_path=db
+                "10000000001", since_ts=ts_late, end_ts=ts_late + 300, db_path=db
             )
             self.assertIn("今日累计：2 位送礼人 · 2 件 · 120 钻", body_same_day)
 
@@ -240,13 +240,13 @@ class TestGiftStats(unittest.TestCase):
             log_dir = Path(tmp) / "gift-stats"
             ts = 1798440000.0
             title, body = gift_stats.format_telegram_report(
-                "68518845364", since_ts=ts, end_ts=ts + 600, db_path=db
+                "10000000002", since_ts=ts, end_ts=ts + 600, db_path=db
             )
-            self.assertIn("期期（68518845364）", title)
+            self.assertIn("主播2（10000000002）", title)
             self.assertIn("本场暂未记录到收到礼物", body)
             self.assertNotIn("今日累计", body)
 
-            rec = gift_stats.GiftStatsRecorder("68518845364", db_path=db, log_dir=log_dir)
+            rec = gift_stats.GiftStatsRecorder("10000000002", db_path=db, log_dir=log_dir)
             for i in range(100):
                 rec.on_event(
                     gift_stats.RoomGiftEvent(
@@ -260,7 +260,7 @@ class TestGiftStats(unittest.TestCase):
                     now=ts + i,
                 )
             _, long_body = gift_stats.format_telegram_report(
-                "68518845364", since_ts=ts, end_ts=ts + 600, top=100, db_path=db
+                "10000000002", since_ts=ts, end_ts=ts + 600, top=100, db_path=db
             )
             self.assertLessEqual(len(long_body), 3700)
             self.assertIn("完整明细请在本机运行 gift_stats.py 查看", long_body)
@@ -272,30 +272,30 @@ class TestGiftStats(unittest.TestCase):
             with patch("monitor.watch.notify", return_value=True) as mock_notify:
                 # Preview mode (DRY_RUN=true) skips notify
                 with patch.dict("os.environ", {"DRY_RUN": "true"}):
-                    ok = asyncio.run(gift_stats.push_end_summary("41936537131", since_ts=ts, live=True, db_path=db))
+                    ok = asyncio.run(gift_stats.push_end_summary("10000000001", since_ts=ts, live=True, db_path=db))
                     self.assertFalse(ok)
                     mock_notify.assert_not_called()
 
                 # live=False skips notify even when DRY_RUN=false
                 with patch.dict("os.environ", {"DRY_RUN": "false"}):
-                    ok = asyncio.run(gift_stats.push_end_summary("41936537131", since_ts=ts, live=False, db_path=db))
+                    ok = asyncio.run(gift_stats.push_end_summary("10000000001", since_ts=ts, live=False, db_path=db))
                     self.assertFalse(ok)
                     mock_notify.assert_not_called()
 
                 # Formal mode sends via Telegram
                 with patch.dict("os.environ", {"DRY_RUN": "false"}):
-                    ok = asyncio.run(gift_stats.push_end_summary("41936537131", since_ts=ts, live=True, db_path=db))
+                    ok = asyncio.run(gift_stats.push_end_summary("10000000001", since_ts=ts, live=True, db_path=db))
                     self.assertTrue(ok)
                     mock_notify.assert_called_once()
                     args = mock_notify.call_args[0]
                     self.assertEqual(args[0], "Telegram")
-                    self.assertIn("41936537131", args[1])
-                    self.assertEqual(args[3], "https://live.douyin.com/41936537131")
+                    self.assertIn("10000000001", args[1])
+                    self.assertEqual(args[3], "https://live.douyin.com/10000000001")
 
             # Exceptions from notify are caught safely
             with patch("monitor.watch.notify", side_effect=RuntimeError("boom")):
                 with patch.dict("os.environ", {"DRY_RUN": "false"}):
-                    ok = asyncio.run(gift_stats.push_end_summary("41936537131", since_ts=ts, live=True, db_path=db))
+                    ok = asyncio.run(gift_stats.push_end_summary("10000000001", since_ts=ts, live=True, db_path=db))
                     self.assertFalse(ok)
 
 

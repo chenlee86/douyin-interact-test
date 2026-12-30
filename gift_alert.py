@@ -306,10 +306,10 @@ def _match_hall_candidates(raw_candidates, catalog, hall, *, unlit_only=True):
 
 
 def normalize_command(text):
-    return re.sub(r"^((?:hi|嗨)?)(?:spika|spiker?|spider)(?![a-z0-9_])", r"\1spica", normalize(text))
+    return re.sub(r"^((?:hi|嗨)?)(?:bot|助手)(?![a-z0-9_])", r"\1bot", normalize(text))
 
 
-_GIFT_CALL = r"(?:hi|嗨)?(?:spica|斯皮卡|斯派卡|斯派克|斯迈克|思必卡)"
+_GIFT_CALL = r"(?:hi|嗨)?(?:bot|助手)"
 _GIFT_UNIT = r"[个颗件朵根瓶杯只张份]"
 _GIFT_STEM_RE = re.compile(
     _GIFT_CALL
@@ -322,7 +322,7 @@ _GIFT_STEM_RE = re.compile(
 
 
 def gift_stem(text):
-    norm = re.sub(r"(?<![a-z0-9_])(?:spika|spiker?|spider)(?![a-z0-9_])", "spica", normalize(text))
+    norm = re.sub(r"(?<![a-z0-9_])(?:bot|助手)(?![a-z0-9_])", "bot", normalize(text))
     if not norm or re.search(r"不行|别送|不要送|不用送|算了|取消", norm):
         return ""
     m = _GIFT_STEM_RE.search(norm)
@@ -423,11 +423,11 @@ def match(text, catalog=None, hall=None):
                 hall_res = _match_hall_candidates([raw_name, stripped], catalog, hall, unlit_only=False)
                 if isinstance(hall_res, Gift):
                     return hall_res.with_count(qty)
-    if re.fullmatch(r"(?:hi|嗨)(?:spica|斯皮卡|斯派卡|斯派克)送我一?个礼物小心心", text):
+    if re.fullmatch(r"(?:hi|嗨)(?:bot|助手)送我一?个礼物小心心", text):
         return "heart"
-    if re.fullmatch(r"(?:spica|斯派克)(?:点|送)(?:一?个)?(?:粉丝团)?灯牌", text):
+    if re.fullmatch(r"(?:bot|助手)(?:点|送)(?:一?个)?(?:粉丝团)?灯牌", text):
         return "badge"
-    if re.fullmatch(r"(?:spica|斯派克)(?:为我|给我)打(?:一?个)?(?:call|扣)", text):
+    if re.fullmatch(r"(?:bot|助手)(?:为我|给我)打(?:一?个)?(?:call|扣)", text):
         return "call"
     request = re.fullmatch(
         call + r"(?:能不能|可以|请)?"
@@ -510,7 +510,7 @@ def voice_answer(text):
     text = normalize_command(text)
     if re.search(r"不要|别送|算了|取消|不用送|不送|不确定|不是|不对", text):
         return False
-    if re.fullmatch(r"(?:spica|斯皮卡|斯派卡|斯派克|斯迈克|思必卡)?(?:确定送吧|确认赠送|确定要送|就是这个送吧|是这个送吧|对送吧)", text):
+    if re.fullmatch(r"(?:bot|助手)?(?:确定送吧|确认赠送|确定要送|就是这个送吧|是这个送吧|对送吧)", text):
         return True
 
 
@@ -531,7 +531,7 @@ async def owner_approval(inbox, message_id, room, gift, available):
             import tkinter as tk
             from tkinter import ttk
             window = tk.Tk()
-            window.title("SPICA · 确认实付")
+            window.title("BOT · 确认实付")
             window.attributes("-topmost", True)
             window.protocol("WM_DELETE_WINDOW", lambda: choose(False))
             window.bind("<Escape>", lambda _: choose(False))

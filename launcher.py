@@ -91,7 +91,7 @@ def start():
     if quick and match[1] in app.ROOMS:
         app.AUTO_REPLY_ROOMS = frozenset([match[1]])
         os.environ["DRY_RUN"]="false"
-        print("公开自动回复已开启，限本房间进房问候、SPICA 点名和后续接话。Ctrl+C 停止。")
+        print("公开自动回复已开启，限本房间进房问候、BOT 点名和后续接话。Ctrl+C 停止。")
     else:
         print("仅预览，不发送。按 Ctrl+C 停止。")
     sys.argv=[sys.argv[0],match[1]]

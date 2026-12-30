@@ -21,8 +21,7 @@ ENV_FILE = Path(__file__).resolve().parent / ".env"
 LOG_FILE = Path(__file__).resolve().parent / "logs" / "chat-gifts.log"
 
 DEFAULT_MENTIONS = (
-    "spica", "spika", "spiker", "spider",
-    "机器人", "斯派克", "斯皮卡", "斯派卡", "斯迈克", "思必卡",
+    "bot", "机器人", "助手",
 )
 SUPER_ACTIVATE_RE = re.compile(r"^Elune\s+light\s+your\s+path[.!。！]*$", re.I)
 SUPER_ACTIVATION_LINES = (
@@ -497,9 +496,9 @@ def parse_chat_gift(content: str, catalog: dict, hall: dict, *, self_nickname: s
     return None
 
 
-def extract_spica_mention(content: str) -> str | None:
+def extract_bot_mention(content: str) -> str | None:
     text = (content or "").lstrip()
-    m = re.match(r"^[@＠]spica[\s:：,，、!！。]+(.+)$", text, re.I | re.S)
+    m = re.match(r"^[@＠]bot[\s:：,，、!！。]+(.+)$", text, re.I | re.S)
     if not m:
         return None
     body = m.group(1).strip()
@@ -663,34 +662,34 @@ class ChatGiftBridge:
 
         nick = getattr(self.chat, "self_nickname", "")
         log_chat_gift(self.room, f"收到白名单消息 {sender}: {event.content[:60]}")
-        spica_body = extract_spica_mention(event.content)
-        if spica_body and is_mute_command(spica_body):
+        bot_body = extract_bot_mention(event.content)
+        if bot_body and is_mute_command(bot_body):
             log_chat_gift(self.room, f"收到公屏闭嘴指令 {sender}")
             self.chat.reply_muted = True
             task = self.loop.create_task(self._handle_mute_toggle(True, sender))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
             return
-        if spica_body and is_resume_command(spica_body):
+        if bot_body and is_resume_command(bot_body):
             log_chat_gift(self.room, f"收到公屏开工指令 {sender}")
             self.chat.reply_muted = False
             task = self.loop.create_task(self._handle_mute_toggle(False, sender))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
             return
-        if spica_body and is_super_activate(spica_body):
+        if bot_body and is_super_activate(bot_body):
             log_chat_gift(self.room, f"收到 Super 模式激活指令 {sender}")
             task = self.loop.create_task(self._handle_super_activate(sender))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
             return
-        if spica_body and is_flush_memory_command(spica_body):
+        if bot_body and is_flush_memory_command(bot_body):
             log_chat_gift(self.room, f"收到并拒绝公屏 flush-memory 指令 {sender}")
             task = self.loop.create_task(self._handle_flush_memory(sender))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
             return
-        if spica_body and is_static_mode_command(spica_body):
+        if bot_body and is_static_mode_command(bot_body):
             log_chat_gift(self.room, f"收到公屏 static mode 恢复默认指令 {sender}")
             task = self.loop.create_task(self._handle_static_mode(sender))
             self.tasks.add(task)
@@ -711,16 +710,16 @@ class ChatGiftBridge:
             if ((os.getenv("AUTO_VOICE_GIFTS", "false").lower() != "true" or gift_alert.is_gift_restricted(key))
                     and self.llm_engine is not None
                     and not getattr(self.chat, "reply_muted", False)):
-                reply_task = self.loop.create_task(self._handle_question(spica_body or event.content, sender))
+                reply_task = self.loop.create_task(self._handle_question(bot_body or event.content, sender))
                 self.tasks.add(reply_task)
                 reply_task.add_done_callback(self.tasks.discard)
             return
-        if spica_body and self.llm_engine is not None:
+        if bot_body and self.llm_engine is not None:
             if getattr(self.chat, "reply_muted", False):
-                log_chat_gift(self.room, f"当前已闭嘴，忽略公屏 @SPICA 提问 {sender}")
+                log_chat_gift(self.room, f"当前已闭嘴，忽略公屏 @BOT 提问 {sender}")
                 return
-            log_chat_gift(self.room, f"收到公屏 @SPICA 提问 {sender}")
-            task = self.loop.create_task(self._handle_question(spica_body, sender))
+            log_chat_gift(self.room, f"收到公屏 @BOT 提问 {sender}")
+            task = self.loop.create_task(self._handle_question(bot_body, sender))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
             return
@@ -803,10 +802,10 @@ class ChatGiftBridge:
                 submitted = await self.chat.send_message(reply)
                 log_chat_gift(
                     self.room,
-                    f"公屏 @SPICA {action}确认（{sender}）：{reply} -> {'已按回车' if submitted else '未提交'}",
+                    f"公屏 @BOT {action}确认（{sender}）：{reply} -> {'已按回车' if submitted else '未提交'}",
                 )
             else:
-                log_chat_gift(self.room, f"[仅预览] 公屏 @SPICA {action}确认（{sender}）：{reply}")
+                log_chat_gift(self.room, f"[仅预览] 公屏 @BOT {action}确认（{sender}）：{reply}")
 
     async def _handle_super_activate(self, sender: str):
         async with self._qa_lock:
@@ -844,10 +843,10 @@ class ChatGiftBridge:
                 submitted = await self.chat.send_message(reply)
                 log_chat_gift(
                     self.room,
-                    f"公屏 @SPICA flush-memory 拒绝回复（{sender}）：{reply} -> {'已按回车' if submitted else '未提交'}",
+                    f"公屏 @BOT flush-memory 拒绝回复（{sender}）：{reply} -> {'已按回车' if submitted else '未提交'}",
                 )
             else:
-                log_chat_gift(self.room, f"[仅预览] 公屏 @SPICA flush-memory 拒绝回复（{sender}）：{reply}")
+                log_chat_gift(self.room, f"[仅预览] 公屏 @BOT flush-memory 拒绝回复（{sender}）：{reply}")
 
     async def _handle_static_mode(self, sender: str):
         async with self._qa_lock:
@@ -858,12 +857,12 @@ class ChatGiftBridge:
                 submitted = await self.chat.send_message(reply)
                 log_chat_gift(
                     self.room,
-                    f"公屏 @SPICA static mode（{sender}，{state_note}）：{reply} -> {'已按回车' if submitted else '未提交'}",
+                    f"公屏 @BOT static mode（{sender}，{state_note}）：{reply} -> {'已按回车' if submitted else '未提交'}",
                 )
             else:
                 log_chat_gift(
                     self.room,
-                    f"[仅预览] 公屏 @SPICA static mode（{sender}，{state_note}）：{reply}",
+                    f"[仅预览] 公屏 @BOT static mode（{sender}，{state_note}）：{reply}",
                 )
 
     async def _handle_question(self, question: str, sender: str):
@@ -872,7 +871,7 @@ class ChatGiftBridge:
                 return
             reply = await self.llm_engine.ask_chat(question, conversation=self._qa_history)
             if not reply:
-                log_chat_gift(self.room, f"公屏 @SPICA 提问未生成回复（{sender}）")
+                log_chat_gift(self.room, f"公屏 @BOT 提问未生成回复（{sender}）")
                 return
             lines = split_chat_lines(reply, 48, max_lines=6)
             if await self._is_live_ready():
@@ -886,11 +885,11 @@ class ChatGiftBridge:
                     if not submitted:
                         break
                     sent_ok += 1
-                log_chat_gift(self.room, f"公屏 @SPICA 回复（{sent_ok}/{len(lines)} 条: {','.join(statuses)}）: {reply}")
+                log_chat_gift(self.room, f"公屏 @BOT 回复（{sent_ok}/{len(lines)} 条: {','.join(statuses)}）: {reply}")
                 if sent_ok > 0:
                     self._qa_history = (self._qa_history + [(question, reply)])[-3:]
             else:
-                log_chat_gift(self.room, f"公屏 @SPICA 回复（仅预览 {len(lines)} 条）: " + " | ".join(lines))
+                log_chat_gift(self.room, f"公屏 @BOT 回复（仅预览 {len(lines)} 条）: " + " | ".join(lines))
 
     async def _dispatch(self, key, sender: str):
         chat = self.chat

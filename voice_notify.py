@@ -13,7 +13,7 @@ from monitor import watch
 
 DB = Path(__file__).resolve().parent / ".local" / "voice-notify.sqlite3"
 GAP = r"[\s.,，。!！、·:：]*"
-NAME = r"(?:s[\s.·]*p[\s.·]*i[\s.·]*c[\s.·]*a|spika|spiker?|spider|[斯思司丝史施][皮匹比必派][卡咖喀克])"
+NAME = r"(?:b[\s.·]*o[\s.·]*t|助手|机器人)"
 PREFIX = re.compile(r"^\s*(?:hi|嗨|嘿|海)"+GAP+NAME+GAP+r"[帮幫]\s*我\s*[发發]\s*送\s*(?:信\s*息|消\s*息)",re.I)
 INTENT = re.compile(r"[帮幫]\s*我\s*[发發]\s*送\s*(?:信\s*息|消\s*息)")
 
@@ -56,7 +56,7 @@ def reserve(room, body):
 async def forward(room, text, *, live):
     body = extract(text)
     if not body:
-        print("语音转达：请在同一句中说 HI SPICA 帮我发送信息和正文，最多 500 字",flush=True)
+        print("语音转达：请在同一句中说 HI BOT 帮我发送信息和正文，最多 500 字",flush=True)
         return
     if not live or os.getenv("DRY_RUN","true").lower()!="false":
         print(f"语音转达：仅预览，未推送（{len(body)} 字）",flush=True)
@@ -68,7 +68,7 @@ async def forward(room, text, *, live):
     except (OSError,sqlite3.Error):
         print("语音转达：无法记录去重状态，已跳过",flush=True)
         return
-    title = f"SPICA 直播间语音转达 · {room}"
+    title = f"BOT 直播间语音转达 · {room}"
     url = "https://live.douyin.com/"+room
     results = await asyncio.gather(*(asyncio.to_thread(watch.notify,c,title,body,url)
                                      for c in watch.channels),return_exceptions=True)

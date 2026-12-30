@@ -6,10 +6,10 @@ import httpx
 
 root = Path(__file__).resolve().parent
 cfg = dotenv_values(root / ".env")
-room_id = os.getenv("WATCH_ROOM_ID","41936537131")
+room_id = os.getenv("WATCH_ROOM_ID","10000000001")
 if not re.fullmatch("[0-9]+", room_id):
     raise ValueError("无效房间号")
-label = {"41936537131":"qi qi","68518845364":"期期"}.get(room_id,room_id)
+label = {"10000000001":"主播1","10000000002":"主播2"}.get(room_id,room_id)
 room = "https://live.douyin.com/"+room_id
 channels = ("Bark", "Telegram")
 
@@ -71,7 +71,7 @@ def probe(browser):
 def main():
     from playwright.sync_api import sync_playwright
     once = "--once" in sys.argv
-    path = Path(os.getenv("STATE_DIRECTORY",root)) / ("watch-state.json" if room_id=="41936537131" else f"watch-state-{room_id}.json")
+    path = Path(os.getenv("STATE_DIRECTORY",root)) / ("watch-state.json" if room_id=="10000000001" else f"watch-state-{room_id}.json")
     state = json.loads(path.read_text("utf8")) if path.exists() else {"last":None,"pending":{}}
     def save():
         tmp = path.with_suffix(".tmp")

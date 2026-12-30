@@ -33,7 +33,7 @@ class PauseTests(unittest.IsolatedAsyncioTestCase):
         s.browser = Mock()
         s.page = Mock(is_closed=Mock(return_value=False),goto=AsyncMock())
         with patch("standby.verification.required",AsyncMock(return_value=True)),patch("standby.asyncio.sleep",AsyncMock()):
-            self.assertEqual(await s.check("68518845364"),"verify")
-            self.assertEqual(await s.check("41936537131"),"verify")
+            self.assertEqual(await s.check("10000000002"),"verify")
+            self.assertEqual(await s.check("10000000001"),"verify")
             self.assertEqual(s.page.goto.await_count,2)
             s.page.goto.assert_awaited_with("about:blank",timeout=5000)

@@ -23,10 +23,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.r1,self.r2 = gifts.ROOMS
 
     def test_grammar(self):
-        for value in ("HI SPICA，送我个礼物小心心","嗨，斯派克送我一个礼物，小心心。"):
+        for value in ("HI BOT，送我个礼物小心心","嗨，助手送我一个礼物，小心心。"):
             self.assertEqual(gift_alert.match(value),"heart")
-        for value in ("小心心","HI SPICA送我个礼物小星星","HI SPICA送我个礼物火箭","SPICA送我个礼物小心心",
-                      "别说HI SPICA送我个礼物小心心","HI SPICA送我个礼物小心心吗？","HI SPICA送我10个礼物小心心"):
+        for value in ("小心心","HI BOT送我个礼物小星星","HI BOT送我个礼物火箭","BOT送我个礼物小心心",
+                      "别说HI BOT送我个礼物小心心","HI BOT送我个礼物小心心吗？","HI BOT送我10个礼物小心心"):
             self.assertIsNone(gift_alert.match(value))
 
     def test_budget(self):
@@ -49,7 +49,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         async with async_playwright() as pw:
             b=await pw.chromium.launch(channel="chromium",headless=True)
             page=await b.new_page()
-            await page.route("**/*",lambda route:route.fulfill(status=200,content_type="text/html; charset=utf-8",body="<title>qi qi的抖音直播间</title><video></video>"))
+            await page.route("**/*",lambda route:route.fulfill(status=200,content_type="text/html; charset=utf-8",body="<title>主播1的抖音直播间</title><video></video>"))
             await page.goto("https://live.douyin.com/"+self.r1)
             await page.context.set_offline(True)
             await page.evaluate("""()=>{let v=document.querySelector("video");Object.defineProperties(v,{paused:{value:false},readyState:{value:3}});window.clicks=0}""")
@@ -85,7 +85,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fallback(self):
         ff=Mock()
-        command="HI SPICA送我个礼物小心心"
+        command="HI BOT送我个礼物小心心"
         gift=AsyncMock()
         handle=AsyncMock()
         async def online(pipe,emit):
@@ -96,8 +96,8 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             yield b"local"
             import time
             time.sleep(.1)
-        with patch.dict(os.environ,ZHIBO_ASR="gemini"),patch.object(gemini_live,"transcribe",online),patch.object(local_asr,"phrases",chunks),patch.object(local_asr,"serial_recognize",return_value="SPICA你好"):
+        with patch.dict(os.environ,ZHIBO_ASR="gemini"),patch.object(gemini_live,"transcribe",online),patch.object(local_asr,"phrases",chunks),patch.object(local_asr,"serial_recognize",return_value="BOT你好"):
             with self.assertRaises(ConnectionError):
                 await local_asr.stream(ff,handle,lambda t:"exact",on_gift=gift)
         gift.assert_awaited_once_with("heart","gemini")
-        handle.assert_awaited_once_with("SPICA你好")
+        handle.assert_awaited_once_with("BOT你好")

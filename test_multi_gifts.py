@@ -122,7 +122,7 @@ class _FakePage:
         return _FakeLocator(self, "card", self._card_text)
 
     async def title(self):
-        return "qiqi的抖音直播间"
+        return "host1的抖音直播间"
 
     async def evaluate(self, script):
         return True
@@ -164,7 +164,7 @@ class _FakeHTTPResp:
 
 class TestMultiGifts(unittest.TestCase):
     def setUp(self):
-        self.room = "41936537131"
+        self.room = "10000000001"
         self.fw = Gift("礼花筒", 6001, 199)
         self.big = Gift("豪华火箭", 9001, 1000)
         self.hall_fw = HallGift("礼花筒", 6001, 199)
@@ -292,7 +292,7 @@ class TestMultiGifts(unittest.TestCase):
                     self.assertEqual(mock_approve.call_count, 1)
                     self.assertEqual(mock_attempt.call_count, 2)
 
-                    # 3. SuggestedGift count=5 -> asks QIQI confirmation with ×5 and total
+                    # 3. SuggestedGift count=5 -> asks 主播 confirmation with ×5 and total
                     async def _yes():
                         return True
                     sug = SuggestedGift("礼花筒", 6001, 199, 5)
@@ -327,7 +327,7 @@ class TestMultiGifts(unittest.TestCase):
                 tmp_log = Path(td) / "chat-gifts.log"
                 with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
                      patch.dict(os.environ, {
-                         "GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002",
+                         "GIFT_CHAT_ALLOW_DISPLAY_IDS": "demo_user",
                          "AUTO_VOICE_GIFTS": "false",
                          "DRY_RUN": "false",
                      }), \
@@ -335,7 +335,7 @@ class TestMultiGifts(unittest.TestCase):
                      patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
                     bridge = chat_gifts.ChatGiftBridge(self.room, chat, llm_engine=fake_llm)
                     bridge.ready_at = 0
-                    ev = chat_gifts.ChatEvent("m9", "1", "2", "chenli3002", "", "小号", "@spica 送五个礼花筒")
+                    ev = chat_gifts.ChatEvent("m9", "1", "2", "demo_user", "", "小号", "@bot 送五个礼花筒")
                     bridge.on_event(ev, source="ws")
                     await asyncio.sleep(0.05)
                     self.assertEqual(mock_notify.call_count, 1)
@@ -343,7 +343,7 @@ class TestMultiGifts(unittest.TestCase):
                     self.assertIn("s 今天先陪你聊会儿天啦", chat.sent_messages)
                     await bridge.close()
 
-            # 2. _spica_reply injects polite-decline guidance only when AUTO_VOICE_GIFTS != true
+            # 2. _bot_reply injects polite-decline guidance only when AUTO_VOICE_GIFTS != true
             seen_systems = []
 
             class _FakeProv:
@@ -355,9 +355,9 @@ class TestMultiGifts(unittest.TestCase):
             eng._available = True
             eng._provider = _FakeProv()
             with patch.dict(os.environ, {"AUTO_VOICE_GIFTS": "false"}):
-                await eng._spica_reply("Hi SPICA 送我五个礼花筒", [])
+                await eng._bot_reply("Hi BOT 送我五个礼花筒", [])
             with patch.dict(os.environ, {"AUTO_VOICE_GIFTS": "true"}):
-                await eng._spica_reply("Hi SPICA 送我五个礼花筒", [])
+                await eng._bot_reply("Hi BOT 送我五个礼花筒", [])
             self.assertIn("当前已暂停送礼", seen_systems[0])
             self.assertNotIn("当前已暂停送礼", seen_systems[1])
 
@@ -438,16 +438,16 @@ class TestMultiGifts(unittest.TestCase):
                     with tempfile.TemporaryDirectory() as td:
                         tmp_log = Path(td) / "chat-gifts.log"
                         with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
-                             patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002"}), \
+                             patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "demo_user"}), \
                              patch.object(chat_gifts.gift_alert, "notify", new_callable=AsyncMock) as mock_notify, \
                              patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
                             bridge = chat_gifts.ChatGiftBridge(self.room, chat, llm_engine=fake_llm)
                             bridge.ready_at = 0
-                            bridge.on_event(chat_gifts.ChatEvent("r1", "1", "2", "chenli3002", "", "小号", "@spica 送五个礼花筒"))
+                            bridge.on_event(chat_gifts.ChatEvent("r1", "1", "2", "demo_user", "", "小号", "@bot 送五个礼花筒"))
                             await asyncio.sleep(0.05)
                             self.assertEqual(mock_notify.call_count, 1)
                             self.assertEqual(fake_llm.ask_chat.call_count, 1)
-                            bridge.on_event(chat_gifts.ChatEvent("r2", "1", "2", "chenli3002", "", "小号", "@spica 送小心心"))
+                            bridge.on_event(chat_gifts.ChatEvent("r2", "1", "2", "demo_user", "", "小号", "@bot 送小心心"))
                             await asyncio.sleep(0.05)
                             self.assertEqual(mock_notify.call_count, 2)
                             self.assertEqual(fake_llm.ask_chat.call_count, 1)
@@ -464,7 +464,7 @@ class TestMultiGifts(unittest.TestCase):
                     eng = llm_engine.LLMReplyGenerator(provider="openai", model="dummy")
                     eng._available = True
                     eng._provider = _FakeProv()
-                    await eng._spica_reply("Hi SPICA 送我五个礼花筒", [])
+                    await eng._bot_reply("Hi BOT 送我五个礼花筒", [])
                     await eng.ask_chat("送我礼花筒")
                     eng.super_mode = True
                     await eng.ask_chat("send me a rocket")

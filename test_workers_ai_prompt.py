@@ -42,8 +42,8 @@ class TestWorkersAIPrompt(unittest.TestCase):
         prompt = workers_ai_check.build_initial_prompt()
         self.assertLessEqual(len(prompt), 180)
         self.assertTrue(prompt.endswith("。"))
-        self.assertIn("SPICA", prompt)
-        self.assertIn("斯派克", prompt)
+        self.assertIn("BOT", prompt)
+        self.assertIn("助手", prompt)
         for w in gift_alert.GIFTS.values():
             self.assertIn(w, prompt)
         for w in gift_alert.GIFT_WORDS:
@@ -84,7 +84,7 @@ class TestWorkersAIPrompt(unittest.TestCase):
             resp = MagicMock()
             resp.status_code = 200
             resp.raise_for_status.return_value = None
-            resp.json.return_value = {"success": True, "result": {"text": "你好 SPICA"}}
+            resp.json.return_value = {"success": True, "result": {"text": "你好 BOT"}}
             return resp
 
         fake_client = MagicMock()
@@ -94,10 +94,10 @@ class TestWorkersAIPrompt(unittest.TestCase):
         with patch.object(workers_ai_check, "connect", return_value=(fake_client, "accounts/x/ai/run/m")):
             text = workers_ai_check.review_pcm(b"\x00\x00" * 1600, gift_exhibition=hall)
 
-        self.assertEqual(text, "你好 SPICA")
+        self.assertEqual(text, "你好 BOT")
         self.assertIn("initial_prompt", captured["payload"])
         self.assertIn("礼花筒", captured["payload"]["initial_prompt"])
-        self.assertIn("SPICA", captured["payload"]["initial_prompt"])
+        self.assertIn("BOT", captured["payload"]["initial_prompt"])
 
     def test_gemini_fallback_prefers_workers_ai_then_demotes_on_429(self):
         hall = {gift_alert.HallGift("礼花筒", 6001, 199): (False, 0, 5)}
@@ -112,7 +112,7 @@ class TestWorkersAIPrompt(unittest.TestCase):
 
         def fake_review_ok(raw, *, gift_exhibition=None, initial_prompt=None):
             calls.append(("review", gift_exhibition))
-            return "你好 SPICA"
+            return "你好 BOT"
 
         def fake_phrases(_pipe):
             yield b"\x01\x00" * 8000
@@ -137,7 +137,7 @@ class TestWorkersAIPrompt(unittest.TestCase):
                     await local_asr.stream(
                         _FakeFF([]),
                         handle,
-                        lambda t: "exact" if "SPICA" in t else None,
+                        lambda t: "exact" if "BOT" in t else None,
                         label="[test]",
                         gift_exhibition=hall,
                     )
@@ -146,7 +146,7 @@ class TestWorkersAIPrompt(unittest.TestCase):
         handled = asyncio.run(run_online_fallback())
         self.assertGreaterEqual(len(calls), 1)
         self.assertEqual(calls[0][1], hall)
-        self.assertIn("你好 SPICA", handled)
+        self.assertIn("你好 BOT", handled)
 
         # Now verify HTTP 429 demotes back to local fallback
         local_calls = []
@@ -158,7 +158,7 @@ class TestWorkersAIPrompt(unittest.TestCase):
 
         def fake_local(raw):
             local_calls.append(raw)
-            return "SPICA 本地兜底"
+            return "BOT 本地兜底"
 
         def fake_phrases_three(_pipe):
             yield b"\x01\x00" * 8000
@@ -182,7 +182,7 @@ class TestWorkersAIPrompt(unittest.TestCase):
                     await local_asr.stream(
                         _FakeFF([]),
                         handle,
-                        lambda t: "exact" if "SPICA" in t else None,
+                        lambda t: "exact" if "BOT" in t else None,
                         label="[test]",
                         gift_exhibition=hall,
                     )
@@ -249,7 +249,7 @@ class TestWorkersAIPrompt(unittest.TestCase):
                     await local_asr.stream(
                         _FakeFF([]),
                         handle,
-                        lambda t: "exact" if "SPICA" in t else None,
+                        lambda t: "exact" if "BOT" in t else None,
                         label="[nogpu-test]",
                         gift_exhibition=hall,
                     )

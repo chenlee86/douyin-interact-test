@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent
 DB = ROOT / ".local" / "room-gifts.sqlite3"
 LOG_DIR = ROOT / "logs" / "gift-stats"
 TZ = ZoneInfo("Asia/Shanghai")
-ROOM_LABELS = {"41936537131": "qi qi", "68518845364": "期期"}
+ROOM_LABELS = {"10000000001": "主播1", "10000000002": "主播2"}
 _COMBO_TTL = 180.0
 _TG_BODY_LIMIT = 3600
 
@@ -502,7 +502,7 @@ def format_telegram_report(
 ) -> tuple[str, str]:
     room_s = str(room)
     label = ROOM_LABELS.get(room_s, room_s)
-    title = f"SPICA 下播礼物统计 · {label}（{room_s}）"
+    title = f"BOT 下播礼物统计 · {label}（{room_s}）"
 
     start_dt = datetime.fromtimestamp(float(since_ts), TZ)
     end_val = time.time() if end_ts is None else float(end_ts)

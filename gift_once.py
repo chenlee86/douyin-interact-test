@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from douyin_chat import DouyinChat
 
-ROOM = "https://live.douyin.com/41936537131"
+ROOM = "https://live.douyin.com/10000000001"
 GIFTS = {
     "badge": ("粉丝团灯牌", 685, 1, "粉丝团"),
     "call": ("为你打call", 21160, 9, "嘉年华"),
@@ -27,7 +27,7 @@ async def attempt(chat, send, gift, lock):
             break
         await asyncio.sleep(1)
     print("房间标题",await page.title(), flush=True)
-    if re.sub(r"\s+", "", await page.title()).lower().split("的抖音直播间")[0] != "qiqi":
+    if re.sub(r"\s+", "", await page.title()).lower().split("的抖音直播间")[0] != "host1":
         return "主播不匹配"
     await page.locator("#giftPanelEntrance").click()
     panel = page.locator(".gift_item_gift_grid.id-" + str(gift_id))
@@ -82,7 +82,7 @@ async def attempt(chat, send, gift, lock):
     lock.parent.mkdir(exist_ok=True)
     with lock.open("x") as f:
         f.write("attempted")
-    if not budget("41936537131", "badge", reserve=True):
+    if not budget("10000000001", "badge", reserve=True):
         return "已达当日上限"
     await button.click(timeout=2500)
     print("已单击一次，不重试",flush=True)
@@ -100,7 +100,7 @@ async def main():
     if args not in ([], ["--call"], ["--send-one-1-diamond"], ["--send-one-call-9"]):
         return
     gift = GIFTS["call" if args in (["--call"], ["--send-one-call-9"]) else "badge"]
-    lock = Path(__file__).resolve().parent / "logs" / f"gift-41936537131-{gift[1]}.once"
+    lock = Path(__file__).resolve().parent / "logs" / f"gift-10000000001-{gift[1]}.once"
     send = args in (["--send-one-1-diamond"], ["--send-one-call-9"])
     if send and lock.exists():
         print("这次操作已锁定，不会重复提交")

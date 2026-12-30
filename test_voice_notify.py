@@ -22,19 +22,19 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
 
     def test_parse(self):
         for phrase, expected in [
-            ("HI SPICA帮我发送信息+今晚见","今晚见"),
-            ("嗨，斯派克，帮我发送信息，晚上 8 点见。","晚上 8 点见。"),
-            ("Hi Spica，帮我发送消息：你会 C++ 吗？","你会 C++ 吗？"),
-            ("嗨斯皮卡帮我发送信息。",""),("SPICA帮我发送信息测试",""),
-            ("他说HI SPICA帮我发送信息晚上见",""),("HI SPICA今天好","")]:
+            ("HI BOT帮我发送信息+今晚见","今晚见"),
+            ("嗨，助手，帮我发送信息，晚上 8 点见。","晚上 8 点见。"),
+            ("Hi Bot，帮我发送消息：你会 C++ 吗？","你会 C++ 吗？"),
+            ("嗨助手帮我发送信息。",""),("BOT帮我发送信息测试",""),
+            ("他说HI BOT帮我发送信息晚上见",""),("HI BOT今天好","")]:
             self.assertEqual(vn.extract(phrase),expected)
 
     async def test_guard(self):
-        text="HI SPICA帮我发送信息+晚上见"
+        text="HI BOT帮我发送信息+晚上见"
         with patch.dict(os.environ,DRY_RUN="true"):
             await vn.forward(self.room,text,live=True)
         await vn.forward(self.room,text,live=False)
-        await vn.forward(self.room,"HI SPICA帮我发送信息",live=True)
+        await vn.forward(self.room,"HI BOT帮我发送信息",live=True)
         self.send.assert_not_called()
         await vn.forward(self.room,text,live=True)
         await vn.forward(self.room,text,live=True)
@@ -51,7 +51,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         chat=Mock(send_confirmed=True,audio_url="test",send_message=AsyncMock())
         chat.page.url="https://live.douyin.com/"+self.room
         chat.page.title=AsyncMock(return_value="test")
-        text="HI SPICA帮我发送信息：送我个礼物小心心"
+        text="HI BOT帮我发送信息：送我个礼物小心心"
         async def emit_message(pipe,emit):
             emit(text)
             for _ in range(40):

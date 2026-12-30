@@ -17,7 +17,7 @@
 ## 快速启动
 
 ```powershell
-cd C:\Users\zhenx\douyin-interact
+cd path\to\douyin-interact
 pip install -r requirements.txt
 python douyin_interact.py https://live.douyin.com/房间号
 ```
@@ -92,7 +92,7 @@ douyin-interact/
 
 ```ini
 # ── 火山引擎 ASR（已配好，不用动） ──
-VOLC_APP_ID=9481950477
+VOLC_APP_ID=your_volc_app_id
 VOLC_ACCESS_TOKEN=xxx
 VOLC_RESOURCE_ID=volc.seedasr.sauc.duration
 

@@ -12,7 +12,7 @@ import time
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-ROOMS = {"41936537131": "qiqi", "68518845364": "期期"}
+ROOMS = {"10000000001": "host1", "10000000002": "主播2"}
 NAMES = {"badge": ("粉丝团灯牌", "粉丝灯牌"), "heart": ("小心心",)}
 DB = Path(__file__).resolve().parent / ".local" / "gift-budget.sqlite3"
 DAILY_LIMIT = 40000

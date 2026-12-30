@@ -95,7 +95,7 @@ def build_initial_prompt(gift_exhibition=None, extra_words=None, max_chars=180):
     """Build a bounded Whisper initial_prompt prioritized by core and unlit exhibition gifts."""
     from gift_alert import GIFTS, GIFT_WORDS
 
-    prefix = "中文直播间，观众昵称 SPICA、斯派克。常见礼物："
+    prefix = "中文直播间，观众昵称 BOT、助手。常见礼物："
     candidates = []
     seen = set()
 
@@ -131,7 +131,7 @@ def build_initial_prompt(gift_exhibition=None, extra_words=None, max_chars=180):
             add_word(w)
 
     if not candidates:
-        return "中文直播间，观众昵称 SPICA、斯派克。"
+        return "中文直播间，观众昵称 BOT、助手。"
 
     chosen = []
     cur_len = len(prefix) + 1  # reserve trailing '。'
@@ -143,7 +143,7 @@ def build_initial_prompt(gift_exhibition=None, extra_words=None, max_chars=180):
         cur_len += sep + len(w)
 
     if not chosen:
-        return "中文直播间，观众昵称 SPICA、斯派克。"
+        return "中文直播间，观众昵称 BOT、助手。"
     return prefix + "、".join(chosen) + "。"
 
 

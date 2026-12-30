@@ -22,7 +22,7 @@
 ## 文件结构
 
 ```
-C:\Users\zhenx\douyin-interact\
+path\to\douyin-interact\
 ├── douyin_interact.py    ← 主程序（ASR + LLM 决策 + 弹幕发送）
 ├── douyin_chat.py        ← 弹幕发送模块
 ├── llm_engine.py         ← LLM 智能决策引擎（DeepSeek + 6角色轮换）
@@ -38,7 +38,7 @@ C:\Users\zhenx\douyin-interact\
 ## 快速启动
 
 ```powershell
-cd C:\Users\zhenx\douyin-interact
+cd path\to\douyin-interact
 python douyin_interact.py https://live.douyin.com/128070195914
 ```
 
@@ -50,7 +50,7 @@ python douyin_interact.py https://live.douyin.com/128070195914
 
 ```ini
 # ── 火山引擎 ASR（语音识别） ── 已配好，不用动
-VOLC_APP_ID=9481950477
+VOLC_APP_ID=your_volc_app_id
 VOLC_ACCESS_TOKEN=xxx
 VOLC_RESOURCE_ID=volc.seedasr.sauc.duration
 

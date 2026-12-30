@@ -248,8 +248,8 @@ def normalize_call(text):
     import unicodedata
     return unicodedata.normalize("NFKC", text).lower().translate(str.maketrans("嗎還歡來","吗还欢来"))
 
-WAKE_NAME = (r"(?:[斯思司丝史施][\s·,，]*(?:[皮批匹比碧必派拍培贝迈][\s·,，]*[卡咖喀克加]|派克)"
-             r"|(?<![a-z0-9_])(?:(?:hi|hey)[\s,，!！]*)?(?:" + r"[\s.·,，]*".join("spica") + r"|spika|spiker?|spider|spack(?:er|a)?|spag)(?![a-z0-9_]))")
+WAKE_NAME = (r"(?:助手|机器人"
+             r"|(?<![a-z0-9_])(?:(?:hi|hey)[\s,，!！]*)?(?:" + r"[\s.·,，]*".join("bot") + r"|assistant)(?![a-z0-9_]))")
 
 
 def wake_candidate(text):
@@ -258,11 +258,11 @@ def wake_candidate(text):
 
 def wake_prompt(text):
     import unicodedata
-    return re.sub(WAKE_NAME, "SPICA", unicodedata.normalize("NFKC", text), flags=re.I)
+    return re.sub(WAKE_NAME, "BOT", unicodedata.normalize("NFKC", text), flags=re.I)
 
 
-GREETING = "HI,我是SPICA，可以使用HI SPICA+内容和我聊天"
-CHRISTMAS_GREETING = "圣诞快乐！HI,我是SPICA，可以使用HI SPICA+内容和我聊天"
+GREETING = "HI,我是BOT，可以使用HI BOT+内容和我聊天"
+CHRISTMAS_GREETING = "圣诞快乐！HI,我是BOT，可以使用HI BOT+内容和我聊天"
 CHRISTMAS_DATES = {(2026, 12, 24), (2026, 12, 25)}
 
 
@@ -319,7 +319,7 @@ async def announce(room_id, chat):
         if chat.send_confirmed and claim("greeting"):
             greeting = current_greeting()
             ok = await chat.send_message(greeting)
-            log_transcript(room_id, "已按回车" if ok else "未提交", "SPICA", greeting)
+            log_transcript(room_id, "已按回车" if ok else "未提交", "BOT", greeting)
             print("欢迎语已提交" if ok else "欢迎语未提交，本场不重复尝试")
         if chat.send_confirmed and os.getenv("AUTO_BADGE","false")=="true" and claim("badge"):
             from auto_gifts import attempt
@@ -435,7 +435,7 @@ async def run(room_id: str):
             await chat.close()
 
 
-ROOMS = ("41936537131", "68518845364")
+ROOMS = ("10000000001", "10000000002")
 
 
 import verification
@@ -536,7 +536,7 @@ async def run_both(targets=ROOMS):
                     active_since.setdefault(room_id, time.time())
                     chat.send_confirmed = (room_id in AUTO_REPLY_ROOMS and any(
                         c["name"]=="sessionid" for c in await chat._context.cookies(url)))
-                    print(f"[{room_id}] 正在直播", "SPICA 点名与接话自动回复" if chat.send_confirmed else "仅预览")
+                    print(f"[{room_id}] 正在直播", "BOT 点名与接话自动回复" if chat.send_confirmed else "仅预览")
                     if await verification.required(chat.page):
                         continue
                     await announce(room_id, chat)
@@ -657,8 +657,8 @@ async def _run_once(room_id: str, chat, llm_engine=None):
         url = "https://live.douyin.com/" + room_id
         if chat.page.url.split("?")[0].rstrip("/") != url or await verification.required(chat.page):
             return
-        title = f"SPICA {'点名' if kind == 'exact' else '接话'} · {heard_at} · {room_id}"
-        body = "QIQI：" + " ".join(text.split())[:1500] + f"\nSPICA（{status}）"
+        title = f"BOT {'点名' if kind == 'exact' else '接话'} · {heard_at} · {room_id}"
+        body = "主播：" + " ".join(text.split())[:1500] + f"\nBOT（{status}）"
         if reply:
             body += "：" + reply
         asyncio.get_running_loop().run_in_executor(None, notify, "Telegram", title, body, url)
@@ -691,7 +691,7 @@ async def _run_once(room_id: str, chat, llm_engine=None):
         allow_only = gift_alert.active_gift_allowlist()
         if (os.getenv("AUTO_VOICE_GIFTS", "false").lower() == "true"
                 and (not allow_only or any(name in gift_alert.normalize(prompt) for name in allow_only))
-                and re.search(r"SPICA[\s,、。.!！]*(?:送我|给我送|送)(?:[一二两俩三四五六七八九十百千万]+|\d+)?[个颗件朵根瓶杯只张份]", prompt, re.I)):
+                and re.search(r"BOT[\s,、。.!！]*(?:送我|给我送|送)(?:[一二两俩三四五六七八九十百千万]+|\d+)?[个颗件朵根瓶杯只张份]", prompt, re.I)):
             clear_followup()
             status = "索礼语句未完整匹配，未送礼、未回复"
             print(f"[{room_id}] {status}")
@@ -699,7 +699,7 @@ async def _run_once(room_id: str, chat, llm_engine=None):
             return
         if llm_engine and llm_engine.is_available:
             now = time.monotonic()
-            print(f"[{room_id}][LLM 请求]", "SPICA 点名" if kind == "exact" else "判断是否接话")
+            print(f"[{room_id}][LLM 请求]", "BOT 点名" if kind == "exact" else "判断是否接话")
             reply = await llm_engine.generate(prompt, allow_fallback=False, conversation=previous)
             if reply and (time.monotonic() - now >= MAX_REPLY_AGE or
                           re.search(r"跳过|https?://|www\.|[\r\n]|[0-9]{7,}|无法回答这个问题",reply,re.I)):
@@ -744,13 +744,13 @@ async def _run_once(room_id: str, chat, llm_engine=None):
             if not chat or not getattr(chat,"send_confirmed",False) or room_id not in AUTO_REPLY_ROOMS or source != "LLM" or os.getenv("DRY_RUN","true").lower() != "false":
                 clear_followup()
                 print(f"[{room_id}][仅预览] {reply}")
-                log_transcript(room_id, "仅预览", "SPICA", reply)
+                log_transcript(room_id, "仅预览", "BOT", reply)
             else:
                 print(f"[生成候选，待提交] {reply}")
                 try:
                     submitted = await chat.send_message(reply)
                     status = "已按回车" if submitted else "未提交"
-                    log_transcript(room_id, status, "SPICA", reply)
+                    log_transcript(room_id, status, "BOT", reply)
                     detail = getattr(chat, "last_chat_status", "")
                     if detail:
                         status = f"已按回车，{detail}" if submitted else detail
@@ -764,7 +764,7 @@ async def _run_once(room_id: str, chat, llm_engine=None):
                 except Exception as e:
                     clear_followup()
                     status = "提交异常"
-                    log_transcript(room_id, status, "SPICA", reply)
+                    log_transcript(room_id, status, "BOT", reply)
                     print(f"  ⚠️ 弹幕发送异常: {e}")
         else:
             clear_followup()
@@ -786,7 +786,7 @@ async def _run_once(room_id: str, chat, llm_engine=None):
         return await local_asr.stream(ffmpeg_audio(info["url"]), handle, candidate,
                                       label=f"[{room_id}]", on_gift=on_gift, gift_catalog=catalog,
                                       gift_exhibition=getattr(chat, 'gift_exhibition', {}),
-                                      on_transcript=lambda model, text: log_transcript(room_id, model, "QIQI", text))
+                                      on_transcript=lambda model, text: log_transcript(room_id, model, "主播", text))
     # 2. 启动 ffmpeg
     ff = ffmpeg_audio(info["url"])
     await asyncio.sleep(1.5)
@@ -853,7 +853,7 @@ async def _run_once(room_id: str, chat, llm_engine=None):
                     else:
                         print(f"\r  🎤 {txt}", end="", flush=True)
 
-                    log_transcript(room_id, "火山 ASR", "QIQI", txt)
+                    log_transcript(room_id, "火山 ASR", "主播", txt)
                     await handle(txt)
         except websockets.ConnectionClosed:
             pass

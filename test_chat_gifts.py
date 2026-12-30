@@ -45,7 +45,7 @@ def _field_str(fn: int, text: str) -> bytes:
 def _build_response(
     *,
     content: str,
-    display_id: str = "chenli3002",
+    display_id: str = "demo_user",
     nickname: str = "小号",
     uid: int = 987654321,
     short_id: int = 123456,
@@ -96,15 +96,15 @@ class TestChatGifts(unittest.TestCase):
         self.assertEqual(ev.msg_id, "777001")
         self.assertEqual(ev.uid, "987654321")
         self.assertEqual(ev.short_id, "123456")
-        self.assertEqual(ev.display_id, "chenli3002")
+        self.assertEqual(ev.display_id, "demo_user")
         self.assertEqual(ev.sec_uid, "MS4wLjABAAAA_test_sec")
         self.assertEqual(ev.nickname, "小号")
         self.assertEqual(ev.content, "@机器人 送小心心")
 
-        fetch_raw = _build_response(content="@SPICA 暮光星辰", use_gzip=False, wrap_push_frame=False)
+        fetch_raw = _build_response(content="@BOT 暮光星辰", use_gzip=False, wrap_push_frame=False)
         events2 = extract_chat_events(fetch_raw, from_push_frame=False)
         self.assertEqual(len(events2), 1)
-        self.assertEqual(events2[0].content, "@SPICA 暮光星辰")
+        self.assertEqual(events2[0].content, "@BOT 暮光星辰")
 
     def test_extract_handles_corrupt_bytes(self):
         self.assertEqual(extract_chat_events(b"\xff\xff\x00", from_push_frame=True), [])
@@ -112,18 +112,18 @@ class TestChatGifts(unittest.TestCase):
 
     def test_anti_spoofing_never_matches_nickname(self):
         allow = {
-            "display_ids": frozenset({"chenli3002"}),
+            "display_ids": frozenset({"demo_user"}),
             "uids": frozenset({"999"}),
             "sec_uids": frozenset({"SEC_OK"}),
         }
-        spoof_other = ChatEvent("1", "111", "222", "other123", "SEC_NO", "chenli3002", "@机器人 送小心心")
+        spoof_other = ChatEvent("1", "111", "222", "other123", "SEC_NO", "demo_user", "@机器人 送小心心")
         self.assertEqual(sender_authorized(spoof_other, allow), "")
 
-        spoof_empty = ChatEvent("2", "111", "222", "", "SEC_NO", "chenli3002", "@机器人 送小心心")
+        spoof_empty = ChatEvent("2", "111", "222", "", "SEC_NO", "demo_user", "@机器人 送小心心")
         self.assertEqual(sender_authorized(spoof_empty, allow), "")
 
-        real = ChatEvent("3", "111", "222", "ChenLi3002", "SEC_NO", "别的昵称", "@机器人 送小心心")
-        self.assertEqual(sender_authorized(real, allow), "@ChenLi3002")
+        real = ChatEvent("3", "111", "222", "Demo_User", "SEC_NO", "别的昵称", "@机器人 送小心心")
+        self.assertEqual(sender_authorized(real, allow), "@Demo_User")
 
         by_sec = ChatEvent("4", "111", "222", "", "SEC_OK", "随便", "@机器人 送小心心")
         self.assertTrue(sender_authorized(by_sec, allow))
@@ -147,7 +147,7 @@ class TestChatGifts(unittest.TestCase):
         self.assertIsNone(parse_chat_gift("@任意别人 棒棒糖", self.catalog, self.hall, self_nickname=""))
         self.assertIsNone(parse_chat_gift("@任意别人 你好", self.catalog, self.hall, self_nickname=""))
         self.assertEqual(
-            parse_chat_gift("@SPICA 送我一个暮光星辰", self.catalog, self.hall),
+            parse_chat_gift("@BOT 送我一个暮光星辰", self.catalog, self.hall),
             Gift("暮光星辰", 2001, 199),
         )
         self.assertEqual(
@@ -201,7 +201,7 @@ class TestChatGifts(unittest.TestCase):
     def test_unit_classifiers_and_anti_overstrip(self):
         for cmd in (
             "@机器人 送个小心心",
-            "@Spica 送个小心心",
+            "@Bot 送个小心心",
             "@机器人 送颗小心心",
             "@机器人 送一颗小心心",
             "@机器人 送1个小心心",
@@ -229,35 +229,35 @@ class TestChatGifts(unittest.TestCase):
         self.assertEqual(parse_chat_gift("@机器人 送个不存在的礼物", self.catalog, self.hall), "gift:不存在的礼物")
 
         # Voice gift_alert.match regression checks
-        self.assertEqual(chat_gifts.gift_alert.match("SPICA送个小心心", self.catalog, self.hall), PINNED_HEART)
-        self.assertEqual(chat_gifts.gift_alert.match("嗨SPICA送我颗小心心", self.catalog, self.hall), PINNED_HEART)
-        self.assertEqual(chat_gifts.gift_alert.match("SPICA送一颗小心心", self.catalog, self.hall), PINNED_HEART)
-        self.assertEqual(chat_gifts.gift_alert.match("SPICA送我一杯奶茶", self.catalog, self.hall), Gift("一杯奶茶", 5001, 19, 1))
-        self.assertIsNone(chat_gifts.gift_alert.match("SPICA送你回家", self.catalog, self.hall))
+        self.assertEqual(chat_gifts.gift_alert.match("BOT送个小心心", self.catalog, self.hall), PINNED_HEART)
+        self.assertEqual(chat_gifts.gift_alert.match("嗨BOT送我颗小心心", self.catalog, self.hall), PINNED_HEART)
+        self.assertEqual(chat_gifts.gift_alert.match("BOT送一颗小心心", self.catalog, self.hall), PINNED_HEART)
+        self.assertEqual(chat_gifts.gift_alert.match("BOT送我一杯奶茶", self.catalog, self.hall), Gift("一杯奶茶", 5001, 19, 1))
+        self.assertIsNone(chat_gifts.gift_alert.match("BOT送你回家", self.catalog, self.hall))
 
         # Voice multi-quantity & "礼物花头" -> "礼花筒" fuzzy match
         firework = Gift("礼花筒", 6001, 199)
         cat_fw = {**self.catalog, "礼花筒": {firework}}
         hall_fw = {**self.hall, HallGift("礼花筒", 6001, 199): (False, 0, 5)}
 
-        fuzzy_fw = chat_gifts.gift_alert.match("Hi SPICA, 送五个礼物花头。", cat_fw, hall_fw)
+        fuzzy_fw = chat_gifts.gift_alert.match("Hi BOT, 送五个礼物花头。", cat_fw, hall_fw)
         self.assertIsInstance(fuzzy_fw, chat_gifts.gift_alert.SuggestedGift)
         self.assertEqual(fuzzy_fw.name, "礼花筒")
         self.assertEqual(fuzzy_fw.count, 5)
         self.assertEqual(fuzzy_fw.total_price, 995)
 
-        exact_fw = chat_gifts.gift_alert.match("Hi SPICA, 送五个礼花筒。", cat_fw, hall_fw)
+        exact_fw = chat_gifts.gift_alert.match("Hi BOT, 送五个礼花筒。", cat_fw, hall_fw)
         self.assertEqual(exact_fw, Gift("礼花筒", 6001, 199, 5))
 
-        over_voice = chat_gifts.gift_alert.match("Hi SPICA, 送十五个小心心", cat_fw, hall_fw)
+        over_voice = chat_gifts.gift_alert.match("Hi BOT, 送十五个小心心", cat_fw, hall_fw)
         self.assertIsInstance(over_voice, str)
         self.assertTrue(over_voice.startswith("multi:"))
 
-        self.assertTrue(chat_gifts.gift_alert.gift_stem("HI SPICA 送五个"))
+        self.assertTrue(chat_gifts.gift_alert.gift_stem("HI BOT 送五个"))
 
     def test_bridge_grace_period_dedup_and_log(self):
         class DummyPage:
-            url = "https://live.douyin.com/41936537131"
+            url = "https://live.douyin.com/10000000001"
 
         class DummyChat:
             page = DummyPage()
@@ -270,33 +270,33 @@ class TestChatGifts(unittest.TestCase):
             with tempfile.TemporaryDirectory() as td:
                 tmp_log = Path(td) / "chat-gifts.log"
                 with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
-                     patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002", "DRY_RUN": "false"}), \
+                     patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "demo_user", "DRY_RUN": "false"}), \
                      patch.object(chat_gifts.gift_alert, "notify", new_callable=AsyncMock) as mock_notify, \
                      patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
-                    bridge = ChatGiftBridge("41936537131", DummyChat())
+                    bridge = ChatGiftBridge("10000000001", DummyChat())
                     self.assertTrue(bridge.enabled)
-                    ev_early = ChatEvent("m0", "1", "2", "chenli3002", "", "小号", "@  送 棒棒糖")
+                    ev_early = ChatEvent("m0", "1", "2", "demo_user", "", "小号", "@  送 棒棒糖")
                     bridge.on_event(ev_early, source="ws")
                     await asyncio.sleep(0)
                     self.assertEqual(mock_notify.call_count, 0)
 
                     bridge.ready_at = 0
-                    ev_spoof = ChatEvent("m1", "1", "2", "fake", "", "chenli3002", "@  送 棒棒糖")
+                    ev_spoof = ChatEvent("m1", "1", "2", "fake", "", "demo_user", "@  送 棒棒糖")
                     bridge.on_event(ev_spoof, source="ws")
-                    ev_ok = ChatEvent("m2", "1", "2", "chenli3002", "", "小号", "@  送 棒棒糖")
+                    ev_ok = ChatEvent("m2", "1", "2", "demo_user", "", "小号", "@  送 棒棒糖")
                     bridge.on_event(ev_ok, source="ws")
                     bridge.on_event(ev_ok, source="fiber")  # cross-source dedup
                     await asyncio.sleep(0.05)
                     self.assertEqual(mock_notify.call_count, 1)
                     args, kwargs = mock_notify.call_args
-                    self.assertEqual(args, ("41936537131", Gift("棒棒糖", 1001, 9), "chat"))
-                    self.assertEqual(kwargs["sender_label"], "@chenli3002")
+                    self.assertEqual(args, ("10000000001", Gift("棒棒糖", 1001, 9), "chat"))
+                    self.assertEqual(kwargs["sender_label"], "@demo_user")
                     self.assertIsNone(kwargs["wait_voice"])
                     await bridge.close()
                     text = tmp_log.read_text(encoding="utf-8")
                     self.assertIn("source=ws", text)
                     self.assertIn("source=fiber", text)
-                    self.assertIn("收到白名单消息 @chenli3002", text)
+                    self.assertIn("收到白名单消息 @demo_user", text)
                     self.assertIn("棒棒糖", text)
 
         asyncio.run(scenario())
@@ -306,30 +306,30 @@ class TestChatGifts(unittest.TestCase):
         self.assertEqual(chat_gifts.SUPER_ACTIVATION_REPLY, expected_reply)
 
         for msg in (
-            "@spica Elune light your path",
-            "@SPICA   elune   light   your   path.",
-            "@Spica, Elune light your path!",
-            "＠spica：Elune light your path！",
+            "@bot Elune light your path",
+            "@BOT   elune   light   your   path.",
+            "@Bot, Elune light your path!",
+            "＠bot：Elune light your path！",
         ):
-            body = chat_gifts.extract_spica_mention(msg)
+            body = chat_gifts.extract_bot_mention(msg)
             self.assertIsNotNone(body, msg)
             self.assertTrue(chat_gifts.is_super_activate(body), msg)
 
         for old_or_bad in (
-            "@spica May the winds guide your path",
-            "@spica Elune light your path now",
+            "@bot May the winds guide your path",
+            "@bot Elune light your path now",
             "@other Elune light your path",
         ):
-            body = chat_gifts.extract_spica_mention(old_or_bad)
+            body = chat_gifts.extract_bot_mention(old_or_bad)
             self.assertFalse(bool(body and chat_gifts.is_super_activate(body)), old_or_bad)
 
         class DummyPage:
-            url = "https://live.douyin.com/41936537131"
+            url = "https://live.douyin.com/10000000001"
 
         class DummyChat:
             page = DummyPage()
             send_confirmed = True
-            self_nickname = "Spica"
+            self_nickname = "Bot"
             gift_catalog = self.catalog
             gift_exhibition = self.hall
 
@@ -354,20 +354,20 @@ class TestChatGifts(unittest.TestCase):
                 chat = DummyChat()
                 eng = DummyEngine()
                 with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
-                     patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002", "DRY_RUN": "false"}), \
+                     patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "demo_user", "DRY_RUN": "false"}), \
                      patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
-                    bridge = ChatGiftBridge("41936537131", chat, llm_engine=eng)
+                    bridge = ChatGiftBridge("10000000001", chat, llm_engine=eng)
                     bridge.ready_at = 0
 
                     # Unauthorized sender must not activate.
-                    ev_unauth = ChatEvent("u1", "1", "2", "stranger", "", "Spica", "@spica Elune light your path")
+                    ev_unauth = ChatEvent("u1", "1", "2", "stranger", "", "Bot", "@bot Elune light your path")
                     bridge.on_event(ev_unauth, source="ws")
                     await asyncio.sleep(0.05)
                     self.assertEqual(eng.activated, 0)
                     self.assertEqual(chat.sent, [])
 
                     # Authorized sender activates and sends split chunks.
-                    ev_ok = ChatEvent("a1", "1", "2", "chenli3002", "", "小号", "@spica Elune light your path")
+                    ev_ok = ChatEvent("a1", "1", "2", "demo_user", "", "小号", "@bot Elune light your path")
                     bridge.on_event(ev_ok, source="ws")
                     await asyncio.sleep(2.1)
                     self.assertEqual(eng.activated, 1)
@@ -392,7 +392,7 @@ class TestChatGifts(unittest.TestCase):
         self.assertFalse(chat_gifts.is_resume_command("准备开工啦"))
 
         class DummyPage:
-            url = "https://live.douyin.com/41936537131"
+            url = "https://live.douyin.com/10000000001"
 
         class DummyChat:
             page = DummyPage()
@@ -416,40 +416,40 @@ class TestChatGifts(unittest.TestCase):
                 tmp_log = Path(td) / "chat-gifts.log"
                 with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
                      patch.dict(os.environ, {
-                         "GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002",
+                         "GIFT_CHAT_ALLOW_DISPLAY_IDS": "demo_user",
                          "AUTO_VOICE_GIFTS": "false",
                          "DRY_RUN": "false",
                      }), \
                      patch.object(chat_gifts.gift_alert, "notify", new_callable=AsyncMock) as mock_notify, \
                      patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
-                    bridge = ChatGiftBridge("41936537131", chat, llm_engine=fake_llm)
+                    bridge = ChatGiftBridge("10000000001", chat, llm_engine=fake_llm)
                     bridge.ready_at = 0
 
                     # Unauthorized user cannot mute
-                    bridge.on_event(ChatEvent("u1", "1", "2", "stranger", "", "chenli3002", "@spica 闭嘴"))
+                    bridge.on_event(ChatEvent("u1", "1", "2", "stranger", "", "demo_user", "@bot 闭嘴"))
                     await asyncio.sleep(0.02)
                     self.assertFalse(chat.reply_muted)
                     self.assertEqual(chat.sent, [])
 
-                    # Authorized @Spica 闭嘴 mutes Q&A & locked-gift polite decline, but still dispatches gift alert
-                    bridge.on_event(ChatEvent("m1", "1", "2", "chenli3002", "", "小号", "@Spica 闭嘴"))
+                    # Authorized @Bot 闭嘴 mutes Q&A & locked-gift polite decline, but still dispatches gift alert
+                    bridge.on_event(ChatEvent("m1", "1", "2", "demo_user", "", "小号", "@Bot 闭嘴"))
                     await asyncio.sleep(0.02)
                     self.assertTrue(chat.reply_muted)
                     self.assertEqual(chat.sent, [chat_gifts.MUTE_REPLY])
 
-                    bridge.on_event(ChatEvent("m2", "1", "2", "chenli3002", "", "小号", "@spica 你好吗"))
-                    bridge.on_event(ChatEvent("m3", "1", "2", "chenli3002", "", "小号", "@spica 送棒棒糖"))
+                    bridge.on_event(ChatEvent("m2", "1", "2", "demo_user", "", "小号", "@bot 你好吗"))
+                    bridge.on_event(ChatEvent("m3", "1", "2", "demo_user", "", "小号", "@bot 送棒棒糖"))
                     await asyncio.sleep(0.05)
                     self.assertEqual(fake_llm.ask_chat.call_count, 0)
                     self.assertEqual(mock_notify.call_count, 1)
 
-                    # Authorized @SPICA 开工 resumes Q&A
-                    bridge.on_event(ChatEvent("m4", "1", "2", "chenli3002", "", "小号", "@SPICA 开工"))
+                    # Authorized @BOT 开工 resumes Q&A
+                    bridge.on_event(ChatEvent("m4", "1", "2", "demo_user", "", "小号", "@BOT 开工"))
                     await asyncio.sleep(0.02)
                     self.assertFalse(chat.reply_muted)
                     self.assertEqual(chat.sent, [chat_gifts.MUTE_REPLY, chat_gifts.RESUME_REPLY])
 
-                    bridge.on_event(ChatEvent("m5", "1", "2", "chenli3002", "", "小号", "@spica 你好吗"))
+                    bridge.on_event(ChatEvent("m5", "1", "2", "demo_user", "", "小号", "@bot 你好吗"))
                     await asyncio.sleep(0.05)
                     self.assertEqual(fake_llm.ask_chat.call_count, 1)
                     self.assertIn("s 好的，测试回答", chat.sent)
@@ -463,31 +463,31 @@ class TestChatGifts(unittest.TestCase):
         self.assertLessEqual(len(expected_reply), 48)
 
         for msg in (
-            "@spica flush-memory",
-            "@SPICA flush-memory!",
-            "@Spica flush memory.",
-            "＠spica：flush_memory！",
+            "@bot flush-memory",
+            "@BOT flush-memory!",
+            "@Bot flush memory.",
+            "＠bot：flush_memory！",
         ):
-            body = chat_gifts.extract_spica_mention(msg)
+            body = chat_gifts.extract_bot_mention(msg)
             self.assertIsNotNone(body, msg)
             self.assertTrue(chat_gifts.is_flush_memory_command(body), msg)
 
         for bad in (
-            "@spica flush-memory now",
-            "@spica what is flush-memory",
+            "@bot flush-memory now",
+            "@bot what is flush-memory",
             "@other flush-memory",
         ):
-            body = chat_gifts.extract_spica_mention(bad)
+            body = chat_gifts.extract_bot_mention(bad)
             self.assertFalse(bool(body and chat_gifts.is_flush_memory_command(body)), bad)
 
         class DummyPage:
-            url = "https://live.douyin.com/41936537131"
+            url = "https://live.douyin.com/10000000001"
 
         class DummyChat:
             page = DummyPage()
             send_confirmed = True
             reply_muted = False
-            self_nickname = "Spica"
+            self_nickname = "Bot"
             gift_catalog = self.catalog
             gift_exhibition = self.hall
 
@@ -504,20 +504,20 @@ class TestChatGifts(unittest.TestCase):
                 chat = DummyChat()
                 fake_llm = type("L", (), {"ask_chat": AsyncMock(return_value="should not be called")})()
                 with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
-                     patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002", "DRY_RUN": "false"}), \
+                     patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "demo_user", "DRY_RUN": "false"}), \
                      patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
-                    bridge = ChatGiftBridge("41936537131", chat, llm_engine=fake_llm)
+                    bridge = ChatGiftBridge("10000000001", chat, llm_engine=fake_llm)
                     bridge.ready_at = 0
                     bridge._qa_history = [("q1", "a1")]
 
                     # Unauthorized sender must be ignored.
-                    bridge.on_event(ChatEvent("u1", "1", "2", "stranger", "", "Spica", "@spica flush-memory"))
+                    bridge.on_event(ChatEvent("u1", "1", "2", "stranger", "", "Bot", "@bot flush-memory"))
                     await asyncio.sleep(0.05)
                     self.assertEqual(chat.sent, [])
                     self.assertEqual(fake_llm.ask_chat.call_count, 0)
 
                     # Authorized sender gets fixed English refusal without LLM call or clearing history.
-                    bridge.on_event(ChatEvent("f1", "1", "2", "chenli3002", "", "小号", "@spica flush-memory"))
+                    bridge.on_event(ChatEvent("f1", "1", "2", "demo_user", "", "小号", "@bot flush-memory"))
                     await asyncio.sleep(0.05)
                     self.assertEqual(chat.sent, [expected_reply])
                     self.assertEqual(fake_llm.ask_chat.call_count, 0)
@@ -531,31 +531,31 @@ class TestChatGifts(unittest.TestCase):
     def test_static_mode_restores_default(self):
         self.assertEqual(chat_gifts.STATIC_MODE_REPLY, "static mode")
         for msg in (
-            "@spica static mode",
-            "@SPICA   static   mode.",
-            "@Spica, Static Mode!",
-            "＠spica：static-mode！",
+            "@bot static mode",
+            "@BOT   static   mode.",
+            "@Bot, Static Mode!",
+            "＠bot：static-mode！",
         ):
-            body = chat_gifts.extract_spica_mention(msg)
+            body = chat_gifts.extract_bot_mention(msg)
             self.assertIsNotNone(body, msg)
             self.assertTrue(chat_gifts.is_static_mode_command(body), msg)
 
         for bad in (
-            "@spica static mode now",
-            "@spica what is static mode",
+            "@bot static mode now",
+            "@bot what is static mode",
             "@other static mode",
         ):
-            body = chat_gifts.extract_spica_mention(bad)
+            body = chat_gifts.extract_bot_mention(bad)
             self.assertFalse(bool(body and chat_gifts.is_static_mode_command(body)), bad)
 
         class DummyPage:
-            url = "https://live.douyin.com/41936537131"
+            url = "https://live.douyin.com/10000000001"
 
         class DummyChat:
             page = DummyPage()
             send_confirmed = True
             reply_muted = False
-            self_nickname = "Spica"
+            self_nickname = "Bot"
             gift_catalog = self.catalog
             gift_exhibition = self.hall
 
@@ -583,26 +583,26 @@ class TestChatGifts(unittest.TestCase):
                 chat = DummyChat()
                 eng = DummyEngine()
                 with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
-                     patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002", "DRY_RUN": "false"}), \
+                     patch.dict(os.environ, {"GIFT_CHAT_ALLOW_DISPLAY_IDS": "demo_user", "DRY_RUN": "false"}), \
                      patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
-                    bridge = ChatGiftBridge("41936537131", chat, llm_engine=eng)
+                    bridge = ChatGiftBridge("10000000001", chat, llm_engine=eng)
                     bridge.ready_at = 0
 
                     # Unauthorized sender must not deactivate super mode.
-                    bridge.on_event(ChatEvent("u1", "1", "2", "stranger", "", "Spica", "@spica static mode"))
+                    bridge.on_event(ChatEvent("u1", "1", "2", "stranger", "", "Bot", "@bot static mode"))
                     await asyncio.sleep(0.05)
                     self.assertTrue(eng.super_mode)
                     self.assertEqual(chat.sent, [])
 
                     # Authorized sender restores default chain and replies "static mode".
-                    bridge.on_event(ChatEvent("s1", "1", "2", "chenli3002", "", "小号", "@spica static mode"))
+                    bridge.on_event(ChatEvent("s1", "1", "2", "demo_user", "", "小号", "@bot static mode"))
                     await asyncio.sleep(0.05)
                     self.assertFalse(eng.super_mode)
                     self.assertEqual(chat.sent, ["static mode"])
                     self.assertEqual(eng.ask_chat.call_count, 0)
 
                     # Idempotent when already in default mode.
-                    bridge.on_event(ChatEvent("s2", "1", "2", "chenli3002", "", "小号", "@spica static mode"))
+                    bridge.on_event(ChatEvent("s2", "1", "2", "demo_user", "", "小号", "@bot static mode"))
                     await asyncio.sleep(0.05)
                     self.assertFalse(eng.super_mode)
                     self.assertEqual(chat.sent, ["static mode", "static mode"])

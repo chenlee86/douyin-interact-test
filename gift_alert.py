@@ -576,7 +576,10 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None, sende
 
             stop = ""
             if not isinstance(key, Gift) or not permitted(chat, room, key):
-                stop = "仅提醒，未送礼、未扣钻。"
+                if isinstance(key, Gift) and os.getenv("AUTO_VOICE_GIFTS", "false").lower() != "true":
+                    stop = "当前送礼已锁定，已转普通回复委婉拒绝，未送礼、未扣钻。"
+                else:
+                    stop = "仅提醒，未送礼、未扣钻。"
                 if available is not None:
                     if isinstance(key, Gift):
                         price = key.total_price if key.total_price > 0 else None

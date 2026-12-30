@@ -189,6 +189,7 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
                 if is_request(text) and candidate(text)=="exact" and loop.time()-started<=20:
                     await handle(text)
                 continue
+            gifts_locked = os.getenv("AUTO_VOICE_GIFTS", "false").lower() != "true"
             cloud_gift = match(cloud)
             gift = first_gift or match(text) or cloud_gift
             if gift:
@@ -201,8 +202,9 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
                         await on_gift(gift, source, wait_voice)
                     else:
                         await on_gift(gift, source)
-                continue
-            if "送我" in text and "礼物" in text:
+                if not (gifts_locked and candidate(text) and loop.time()-started <= 20):
+                    continue
+            elif "送我" in text and "礼物" in text and not gifts_locked:
                 print(label, "礼物口令未精确匹配，不送礼、不回复")
                 continue
             if candidate(text) and loop.time()-started <= 20:
@@ -235,7 +237,7 @@ async def stream(ff, handle, candidate, label="", *, on_gift=None, on_transcript
             else:
                 pending_stem = ""
                 pending_until = 0.0
-        if source != "dual":
+        if source != "dual" and os.getenv("AUTO_VOICE_GIFTS", "false").lower() == "true":
             stem = gift_alert.gift_stem(text)
             if stem and not match(text):
                 pending_stem = stem

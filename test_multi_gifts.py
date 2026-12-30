@@ -305,6 +305,62 @@ class TestMultiGifts(unittest.TestCase):
                     self.assertEqual(mock_attempt.call_count, 3)
                     self.assertTrue(any("超过单次上限 10 件" in p.get("text", "") for m, p in sent_api if m == "sendMessage"))
 
+                    # 5. Locked gifting (AUTO_VOICE_GIFTS=false) -> alert mentions polite decline, never calls attempt
+                    with patch.dict(os.environ, {"AUTO_VOICE_GIFTS": "false"}):
+                        gift_alert._next_alert.clear()
+                        await gift_alert.notify(self.room, self.fw.with_count(5), "gemini", live=True, chat=chat, catalog=self.catalog)
+                    self.assertEqual(mock_attempt.call_count, 3)
+                    self.assertTrue(any("当前送礼已锁定，已转普通回复委婉拒绝" in p.get("text", "") for m, p in sent_api if m == "sendMessage"))
+
+        asyncio.run(run())
+
+    def test_locked_gifting_polite_decline_chat_and_prompt(self):
+        import chat_gifts
+        import llm_engine
+
+        async def run():
+            # 1. ChatGiftBridge dispatches alert-only AND triggers polite reply when locked
+            page = _FakePage(self.room, "礼花筒 199钻 赠送", [])
+            chat = _FakeChat(self.room, self.catalog, self.hall, page)
+            fake_llm = type("L", (), {"ask_chat": AsyncMock(return_value="s 今天先陪你聊会儿天啦")})()
+            with tempfile.TemporaryDirectory() as td:
+                tmp_log = Path(td) / "chat-gifts.log"
+                with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
+                     patch.dict(os.environ, {
+                         "GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002",
+                         "AUTO_VOICE_GIFTS": "false",
+                         "DRY_RUN": "false",
+                     }), \
+                     patch.object(chat_gifts.gift_alert, "notify", new_callable=AsyncMock) as mock_notify, \
+                     patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
+                    bridge = chat_gifts.ChatGiftBridge(self.room, chat, llm_engine=fake_llm)
+                    bridge.ready_at = 0
+                    ev = chat_gifts.ChatEvent("m9", "1", "2", "chenli3002", "", "小号", "@spica 送五个礼花筒")
+                    bridge.on_event(ev, source="ws")
+                    await asyncio.sleep(0.05)
+                    self.assertEqual(mock_notify.call_count, 1)
+                    self.assertEqual(fake_llm.ask_chat.call_count, 1)
+                    self.assertIn("s 今天先陪你聊会儿天啦", chat.sent_messages)
+                    await bridge.close()
+
+            # 2. _spica_reply injects polite-decline guidance only when AUTO_VOICE_GIFTS != true
+            seen_systems = []
+
+            class _FakeProv:
+                async def generate(self, prompt, system_prompt=None, accept=None):
+                    seen_systems.append(system_prompt or "")
+                    return "先精神支持一下"
+
+            eng = llm_engine.LLMReplyGenerator(provider="openai", model="dummy")
+            eng._available = True
+            eng._provider = _FakeProv()
+            with patch.dict(os.environ, {"AUTO_VOICE_GIFTS": "false"}):
+                await eng._spica_reply("Hi SPICA 送我五个礼花筒", [])
+            with patch.dict(os.environ, {"AUTO_VOICE_GIFTS": "true"}):
+                await eng._spica_reply("Hi SPICA 送我五个礼花筒", [])
+            self.assertIn("当前已暂停送礼", seen_systems[0])
+            self.assertNotIn("当前已暂停送礼", seen_systems[1])
+
         asyncio.run(run())
 
 

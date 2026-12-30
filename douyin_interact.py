@@ -670,7 +670,8 @@ async def _run_once(room_id: str, chat, llm_engine=None):
         source = ""
 
         prompt = wake_prompt(txt)
-        if re.search(r"SPICA[\s,、。.!！]*(?:送我|给我送|送)(?:[一二两俩三四五六七八九十百千万]+|\d+)?[个颗件朵根瓶杯只张份]", prompt, re.I):
+        if (os.getenv("AUTO_VOICE_GIFTS", "false").lower() == "true"
+                and re.search(r"SPICA[\s,、。.!！]*(?:送我|给我送|送)(?:[一二两俩三四五六七八九十百千万]+|\d+)?[个颗件朵根瓶杯只张份]", prompt, re.I)):
             clear_followup()
             status = "索礼语句未完整匹配，未送礼、未回复"
             print(f"[{room_id}] {status}")

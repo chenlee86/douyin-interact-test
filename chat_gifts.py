@@ -654,6 +654,10 @@ class ChatGiftBridge:
             task = self.loop.create_task(self._dispatch(key, sender))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
+            if os.getenv("AUTO_VOICE_GIFTS", "false").lower() != "true" and self.llm_engine is not None:
+                reply_task = self.loop.create_task(self._handle_question(spica_body or event.content, sender))
+                self.tasks.add(reply_task)
+                reply_task.add_done_callback(self.tasks.discard)
             return
         if spica_body and self.llm_engine is not None:
             log_chat_gift(self.room, f"收到公屏 @SPICA 提问 {sender}")

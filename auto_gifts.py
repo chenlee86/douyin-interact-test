@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sqlite3
 import verification
-from gift_alert import Gift, HallGift, balance, gift_options, AUTO_MAX
+from gift_alert import Gift, HallGift, balance, gift_options, AUTO_MAX, MAX_MULTI_QTY
 import time
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -28,12 +28,14 @@ RETRYABLE_PREFIXES = (
 )
 
 
-def permitted(chat, room, kind):
-    if isinstance(kind, HallGift) and chat.gift_exhibition.get(kind, (None,))[0] is not False:
+def permitted(chat, room, kind, *, check_hall=True):
+    if check_hall and isinstance(kind, HallGift) and chat.gift_exhibition.get(kind.unit(), (None,))[0] is not False:
         return False
     if isinstance(kind, Gift):
+        base = kind.unit()
         enabled = (os.getenv("AUTO_VOICE_GIFTS") == "true" and kind.id > 0 and kind.price > 0
-                   and gift_options(chat.gift_catalog, kind.name) == {kind})
+                   and 1 <= kind.count <= MAX_MULTI_QTY
+                   and gift_options(chat.gift_catalog, kind.name) == {base})
     else:
         enabled = kind in NAMES and os.getenv("AUTO_"+kind.upper(),"false").lower()=="true"
     return (room in ROOMS and enabled and os.getenv("DRY_RUN","true").lower()=="false"
@@ -42,12 +44,18 @@ def permitted(chat, room, kind):
             and chat.page.url.split("?")[0].rstrip("/")=="https://live.douyin.com/"+room)
 
 
-def budget(room, kind, *, reserve=False, remaining=False):
+def budget(room, kind, *, reserve=False, remaining=False, count=None, skip_cooldown=False):
     """A click with no receipt consumes its full reservation. Never retry automatically."""
     quoted = isinstance(kind, Gift)
     if room not in ROOMS or (not quoted and kind not in NAMES):
         return False
-    amount = kind.price if quoted else 1
+    if quoted:
+        qty = kind.count if count is None else int(count)
+        if not 0 < qty <= MAX_MULTI_QTY:
+            return False
+        amount = kind.price * qty
+    else:
+        amount = 1
     if not 0 < amount <= DAILY_LIMIT:
         return False
     if quoted:
@@ -63,14 +71,14 @@ def budget(room, kind, *, reserve=False, remaining=False):
         total = db.execute("SELECT COALESCE(SUM(amount),0) FROM attempts WHERE day=?", (day,)).fetchone()[0]
         if remaining:
             return DAILY_LIMIT - total
-        count = db.execute("SELECT COUNT(*) FROM attempts WHERE day=? AND room=? AND kind=?",
-                           (day,room,kind)).fetchone()[0]
+        count_rows = db.execute("SELECT COUNT(*) FROM attempts WHERE day=? AND room=? AND kind=?",
+                                (day,room,kind)).fetchone()[0]
         last = db.execute("SELECT MAX(stamp) FROM attempts WHERE room=? AND kind=?", (room,kind)).fetchone()[0]
         if total + amount > DAILY_LIMIT:
             return False
-        if not quoted and (total >= 10 or count >= (1 if kind=="badge" else 10)):
+        if not quoted and (total >= 10 or count_rows >= (1 if kind=="badge" else 10)):
             return False
-        if (quoted or kind=="heart") and last is not None and now-last < HEART_GAP:
+        if not skip_cooldown and (quoted or kind=="heart") and last is not None and now-last < HEART_GAP:
             return False
         if reserve:
             db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)",(day,room,kind,now,amount))
@@ -97,8 +105,8 @@ def label_ok(kind, label):
     )
 
 
-async def safe_room(chat, room, kind):
-    if not permitted(chat,room,kind):
+async def safe_room(chat, room, kind, *, check_hall=True):
+    if not permitted(chat,room,kind,check_hall=check_hall):
         return False
     page = chat.page
     if await verification.required(page):
@@ -118,8 +126,10 @@ async def safe_room(chat, room, kind):
 
 async def submit(chat, room, kind, *, approved_until=0, state=None):
     quoted = isinstance(kind, Gift)
+    qty = kind.count if quoted else 1
+    total_cost = kind.total_price if quoted else 1
     def expired():
-        return quoted and kind.price > AUTO_MAX and time.monotonic() >= approved_until
+        return quoted and kind.total_price > AUTO_MAX and time.monotonic() >= approved_until
     if expired():
         return "未授权或确认已过期，跳过"
     if not permitted(chat,room,kind) or not budget(room,kind):
@@ -161,8 +171,8 @@ async def submit(chat, room, kind, *, approved_until=0, state=None):
             available = await balance(page)
             if available is None:
                 return "余额无法读取，未赠送"
-            if available < kind.price:
-                return f"钻石不足，还缺 {kind.price - available:,} 钻，未赠送"
+            if available < total_cost:
+                return f"钻石不足，还缺 {total_cost - available:,} 钻，未赠送"
         if not await safe_room(chat,room,kind):
             return "送礼前状态发生变化"
         snapshot = await handle.evaluate("""(btn, id)=>{
@@ -178,38 +188,73 @@ async def submit(chat, room, kind, *, approved_until=0, state=None):
         def receipt(r):
             u=urlsplit(r.url)
             return (u.hostname or "").endswith(".douyin.com") and "gift" in u.path and "send" in u.path and r.request.method=="POST"
-        if expired():
-            return "授权已过期，未赠送"
-        if not budget(room,kind,reserve=True):
-            return "已达限额或冷却中"
-        if state is not None:
-            state["reserved"] = True
-        try:
-            async with page.expect_response(receipt, timeout=5500) as event:
-                timeout = 1500
-                if quoted and kind.price > AUTO_MAX:
-                    timeout = min(timeout, int((approved_until-time.monotonic())*1000))
-                    if timeout <= 0:
-                        raise TimeoutError
-                await handle.click(timeout=timeout)
-            response = await event.value
-            if response.status==200 and (await response.json()).get("status_code")==0:
-                return "平台返回成功"
-        except Exception:
-            pass
-        return "已预留，结果未确认，不重试"
+        sent = 0
+        for idx in range(qty):
+            if idx > 0:
+                await asyncio.sleep(0.45)
+                if expired():
+                    return f"部分送出：已确认 {sent}/{qty} 件，授权已过期，已停止不重试"
+                if not await safe_room(chat, room, kind, check_hall=False):
+                    return f"部分送出：已确认 {sent}/{qty} 件，第 {idx + 1} 件送礼前状态变化，已停止不重试"
+                card = panel.filter(visible=True)
+                if await card.count() != 1:
+                    return f"部分送出：已确认 {sent}/{qty} 件，第 {idx + 1} 件卡片不可用，已停止不重试"
+                await card.hover(timeout=2500)
+                await asyncio.sleep(0.2)
+                card_text = await card.inner_text(timeout=1800)
+                if not label_ok(kind, card_text):
+                    return f"部分送出：已确认 {sent}/{qty} 件，第 {idx + 1} 件名称或价格变化，已停止不重试"
+                button = card.locator('[data-e2e="gift-btn"]:visible').filter(has_text=re.compile("^赠送$"))
+                handle = await button.element_handle(timeout=1800)
+                snapshot = await handle.evaluate("""(btn, id)=>{
+                    const c=btn.closest('.gift_item_gift_grid');
+                    if(!c || !btn.isConnected || btn.innerText.trim()!=='赠送' ||
+                       c.querySelector('input,select,[role=spinbutton],[contenteditable=true]') ||
+                       document.querySelector('[role=dialog] [data-e2e=gift-btn]')) return null;
+                    if(id && (!c.classList.contains('id-'+id) || c.querySelector('[contenteditable=true], [aria-haspopup]'))) return null;
+                    return c.innerText;
+                }""", kind.id if quoted else None)
+                if not snapshot or not label_ok(kind, snapshot) or not permitted(chat, room, kind, check_hall=False):
+                    return f"部分送出：已确认 {sent}/{qty} 件，第 {idx + 1} 件卡片或房间变化，已停止不重试"
+            if expired():
+                return "授权已过期，未赠送" if sent == 0 else f"部分送出：已确认 {sent}/{qty} 件，授权已过期，已停止不重试"
+            if not budget(room, kind, reserve=True, count=1, skip_cooldown=(idx > 0)):
+                return "已达限额或冷却中" if sent == 0 else f"部分送出：已确认 {sent}/{qty} 件，已达限额，已停止不重试"
+            if state is not None:
+                state["reserved"] = True
+            ok = False
+            try:
+                async with page.expect_response(receipt, timeout=5500) as event:
+                    timeout = 1500
+                    if quoted and kind.total_price > AUTO_MAX:
+                        timeout = min(timeout, int((approved_until-time.monotonic())*1000))
+                        if timeout <= 0:
+                            raise TimeoutError
+                    await handle.click(timeout=timeout)
+                response = await event.value
+                if response.status==200 and (await response.json()).get("status_code")==0:
+                    ok = True
+            except Exception:
+                ok = False
+            if not ok:
+                if qty == 1:
+                    return "已预留，结果未确认，不重试"
+                return f"部分送出：已确认 {sent}/{qty} 件，第 {idx + 1} 件已预留但结果未确认，已停止不重试"
+            sent += 1
+        return "平台返回成功"
     finally:
-        if opened and permitted(chat,room,kind) and not await verification.required(page) and await page.locator(".gift_item_gift_grid:visible").count():
+        if opened and permitted(chat,room,kind,check_hall=False) and not await verification.required(page) and await page.locator(".gift_item_gift_grid:visible").count():
             await page.keyboard.press("Escape")
 
 
 async def attempt(chat, room, kind, *, approved_until=0):
+    limit = 22 + 6 * (kind.count - 1) if isinstance(kind, Gift) and kind.count > 1 else 22
     for turn in range(2):
         state = {"reserved": False}
         retry = False
         try:
             result = await asyncio.wait_for(
-                submit(chat, room, kind, approved_until=approved_until, state=state), 22
+                submit(chat, room, kind, approved_until=approved_until, state=state), limit
             )
             if not state["reserved"] and result.startswith(RETRYABLE_PREFIXES):
                 retry = True

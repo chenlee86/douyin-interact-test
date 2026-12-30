@@ -19,13 +19,55 @@ _next_alert = {}
 
 
 AUTO_MAX = 3000
+MAX_MULTI_QTY = 10
 GIFT_STEM_WINDOW = 4.0
+
+_CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "俩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_QTY_RE = r"(?:[一二两俩三四五六七八九十百千万]+|\d+)?"
+
+
+def parse_qty(token: str) -> int | None:
+    s = (token or "").strip()
+    if not s:
+        return 1
+    if re.fullmatch(r"\d+", s):
+        val = int(s)
+        return val if val >= 1 else None
+    if any(ch in s for ch in ("百", "千", "万")):
+        return 100
+    if s == "十":
+        return 10
+    if "十" in s:
+        parts = s.split("十")
+        if len(parts) != 2:
+            return None
+        tens = 1 if parts[0] == "" else _CN_DIGITS.get(parts[0])
+        ones = 0 if parts[1] == "" else _CN_DIGITS.get(parts[1])
+        if tens is None or ones is None:
+            return None
+        val = tens * 10 + ones
+        return val if val >= 1 else None
+    if len(s) == 1 and s in _CN_DIGITS:
+        val = _CN_DIGITS[s]
+        return val if val >= 1 else None
+    return None
 
 
 class Gift(NamedTuple):
     name: str
     id: int
     price: int
+    count: int = 1
+
+    @property
+    def total_price(self) -> int:
+        return self.price * self.count
+
+    def unit(self) -> "Gift":
+        return Gift(self.name, self.id, self.price)
+
+    def with_count(self, count: int) -> "Gift":
+        return type(self)(self.name, self.id, self.price, count)
 
 
 def normalize(text):
@@ -205,6 +247,28 @@ def hall_match(name, catalog, hall, *, unlit_only=True):
     return "gift:" + name
 
 
+def _match_hall_candidates(raw_candidates, catalog, hall, *, unlit_only=True):
+    candidates = list(dict.fromkeys(normalize(c) for c in raw_candidates if normalize(c)))
+    if not candidates or not hall:
+        return None
+    best = None
+    best_score = -1.0
+    tied = False
+    for cand in candidates:
+        res = hall_match(cand, catalog or {}, hall, unlit_only=unlit_only)
+        if isinstance(res, HallGift) and not isinstance(res, SUGGESTED_TYPES):
+            return res
+        if isinstance(res, SUGGESTED_TYPES):
+            score = _hall_similarity(cand, normalize(res.name))
+            if best is None or score > best_score + 1e-9:
+                best = res
+                best_score = score
+                tied = False
+            elif abs(score - best_score) <= 1e-9 and res.unit() != best.unit():
+                tied = True
+    return None if tied else best
+
+
 def normalize_command(text):
     return re.sub(r"^((?:hi|嗨)?)(?:spika|spiker?|spider)(?![a-z0-9_])", r"\1spica", normalize(text))
 
@@ -214,9 +278,9 @@ _GIFT_UNIT = r"[个颗件朵根瓶杯只张份]"
 _GIFT_STEM_RE = re.compile(
     _GIFT_CALL
     + r"(?:"
-    + r"(?:送我|给我送|送)[一1]?" + _GIFT_UNIT + r"(?:礼物)?"
-    + r"|(?:请)?(?:(?:送我|给我送|帮我点亮|给我点亮|点亮)(?:[一1]?" + _GIFT_UNIT + r")?(?:礼物)?展馆(?:里面|里)?(?:的)?|(?:礼物)?展馆(?:里面|里)?(?:还差|差|缺|还缺))(?:[一1]?" + _GIFT_UNIT + r")?(?:礼物)?"
-    + r"|(?:(?:你)?(?:能不能|可以|能)(?:带我看(?:看)?|让我(?:看看|见识一下))|我想(?:看看|要))(?:[一1]?" + _GIFT_UNIT + r")?(?:礼物)?"
+    + r"(?:送我|给我送|送)" + _QTY_RE + _GIFT_UNIT + r"(?:礼物)?"
+    + r"|(?:请)?(?:(?:送我|给我送|帮我点亮|给我点亮|点亮)(?:" + _QTY_RE + _GIFT_UNIT + r")?(?:礼物)?展馆(?:里面|里)?(?:的)?|(?:礼物)?展馆(?:里面|里)?(?:还差|差|缺|还缺))(?:" + _QTY_RE + _GIFT_UNIT + r")?(?:礼物)?"
+    + r"|(?:(?:你)?(?:能不能|可以|能)(?:带我看(?:看)?|让我(?:看看|见识一下))|我想(?:看看|要))(?:" + _QTY_RE + _GIFT_UNIT + r")?(?:礼物)?"
     + r")$"
 )
 
@@ -229,46 +293,100 @@ def gift_stem(text):
     return m.group(0) if m else ""
 
 
+def _resolve_catalog_name(raw_name, catalog, *, full_tail=""):
+    if full_tail:
+        opts = gift_options(catalog or {}, full_tail)
+        if len(opts) == 1:
+            g = next(iter(opts))
+            if g.id > 0 and g.price > 0:
+                return g
+    stripped = raw_name.removeprefix("礼物")
+    for cand in dict.fromkeys(c for c in (raw_name, stripped) if c):
+        if cand == PINNED_HEART.name and not gift_options(catalog or {}, cand):
+            return "gift:" + cand
+        opts = gift_options(catalog or {}, cand)
+        if len(opts) == 1:
+            g = next(iter(opts))
+            if g.id > 0 and g.price > 0:
+                return g
+    return None
+
+
 def match(text, catalog=None, hall=None):
     text = normalize_command(text)
     if re.search(r"不行|别送|不要送|不用送|算了|取消", text):
         return None
-    # Only a complete, single-item command can create a payable quote.
+    # Complete command supporting 1..MAX_MULTI_QTY items.
     call = _GIFT_CALL
     indirect = re.fullmatch(
         call + r"(?:(?:你)?(?:能不能|可以|能)(?:带我看(?:看)?|让我(?:看看|见识一下))|我想(?:看看|要))"
-        r"(?:[一1]?" + _GIFT_UNIT + r")?(礼物)?(.+?)(?:吗|嘛|吧|呢)?[?]?", text)
+        r"(" + _QTY_RE + r")(" + _GIFT_UNIT + r")?(.+?)(?:吗|嘛|吧|呢)?[?]?", text)
     if indirect:
-        name = indirect[2]
-        options = gift_options(catalog or {}, name)
-        if len(options) == 1:
-            gift = next(iter(options))
-            if gift.id > 0 and gift.price > 0:
-                return IndirectGift(*gift)
-        if not options and hall:
-            suggested = hall_match(name, catalog or {}, hall, unlit_only=False)
+        qty_str, unit, raw_name = indirect[1], indirect[2] or "", indirect[3]
+        qty = parse_qty(qty_str) if unit else 1
+        if qty is None:
+            return None
+        stripped = raw_name.removeprefix("礼物")
+        if qty > MAX_MULTI_QTY:
+            return f"multi:{(stripped or raw_name)[:24]}×{qty}"
+        full_tail = (qty_str + unit + raw_name) if (qty == 1 and unit) else ""
+        resolved = _resolve_catalog_name(raw_name, catalog, full_tail=full_tail)
+        if isinstance(resolved, Gift):
+            return IndirectGift(resolved.name, resolved.id, resolved.price, qty)
+        if isinstance(resolved, str):
+            return resolved
+        if hall:
+            suggested = _match_hall_candidates([raw_name, stripped], catalog or {}, hall, unlit_only=False)
             if isinstance(suggested, Gift):
-                return suggested
-        if name in (catalog or {}) or name in GIFT_WORDS or indirect[1]:
-            return "gift:" + name
+                return suggested.with_count(qty)
+        if raw_name in (catalog or {}) or stripped in (catalog or {}) or stripped in GIFT_WORDS or raw_name.startswith("礼物"):
+            return "gift:" + (stripped or raw_name)
         return None
-    order = re.fullmatch(call + r"(?:送我|给我送|送)[一1]?" + _GIFT_UNIT + r"(?:礼物)?(.+)", text)
     exhibition = re.fullmatch(
-        call + r"(?:请)?(?:(?:送我|给我送|帮我点亮|给我点亮|点亮)(?:[一1]?" + _GIFT_UNIT + r")?(?:礼物)?"
+        call + r"(?:请)?(?:(?:送我|给我送|帮我点亮|给我点亮|点亮)(?:(" + _QTY_RE + r")(" + _GIFT_UNIT + r"))?(?:礼物)?"
         r"展馆(?:里面|里)?(?:的)?|(?:礼物)?展馆(?:里面|里)?(?:还差|差|缺|还缺))"
-        r"(?:[一1]?" + _GIFT_UNIT + r")?(?:礼物)?(.*)", text)
+        r"(?:(" + _QTY_RE + r")(" + _GIFT_UNIT + r"))?(.*)", text)
     if exhibition:
-        return hall_match(exhibition[1], catalog or {}, hall or {}, unlit_only=True)
-    if order and catalog:
-        options = gift_options(catalog, order[1])
-        if order[1] == PINNED_HEART.name and not options:
-            return "gift:" + order[1]
-        if len(options) == 1:
-            gift = next(iter(options))
-            if gift.id > 0 and gift.price > 0:
-                return gift
-        if not options and hall:
-            return hall_match(order[1], catalog, hall, unlit_only=False)
+        qty_str = exhibition[3] or exhibition[1] or ""
+        unit = exhibition[4] or exhibition[2] or ""
+        raw_name = exhibition[5]
+        qty = parse_qty(qty_str) if unit else 1
+        if qty is None:
+            return None
+        stripped = raw_name.removeprefix("礼物")
+        if qty > MAX_MULTI_QTY:
+            return f"multi:{(stripped or raw_name)[:24]}×{qty}"
+        if not raw_name:
+            return "展馆未指定礼物"
+        if qty == 1 and unit:
+            full_res = hall_match(qty_str + unit + raw_name, catalog or {}, hall or {}, unlit_only=True)
+            if isinstance(full_res, HallGift) and not isinstance(full_res, SUGGESTED_TYPES):
+                return full_res
+        res = _match_hall_candidates([raw_name, stripped], catalog or {}, hall or {}, unlit_only=True)
+        if isinstance(res, Gift):
+            return res.with_count(qty)
+        return "gift:" + (stripped or raw_name)
+    order = re.fullmatch(
+        call + r"(?:送我|给我送|送)(" + _QTY_RE + r")(" + _GIFT_UNIT + r")(.+)", text)
+    if order:
+        qty_str, unit, raw_name = order[1], order[2], order[3]
+        qty = parse_qty(qty_str)
+        if qty is None:
+            return None
+        stripped = raw_name.removeprefix("礼物")
+        if qty > MAX_MULTI_QTY:
+            return f"multi:{(stripped or raw_name)[:24]}×{qty}"
+        if catalog:
+            full_tail = (qty_str + unit + raw_name) if qty == 1 else ""
+            resolved = _resolve_catalog_name(raw_name, catalog, full_tail=full_tail)
+            if isinstance(resolved, Gift):
+                return resolved.with_count(qty)
+            if isinstance(resolved, str):
+                return resolved
+            if hall:
+                hall_res = _match_hall_candidates([raw_name, stripped], catalog, hall, unlit_only=False)
+                if isinstance(hall_res, Gift):
+                    return hall_res.with_count(qty)
     if re.fullmatch(r"(?:hi|嗨)(?:spica|斯皮卡|斯派卡|斯派克)送我一?个礼物小心心", text):
         return "heart"
     if re.fullmatch(r"(?:spica|斯派克)(?:点|送)(?:一?个)?(?:粉丝团)?灯牌", text):
@@ -277,22 +395,26 @@ def match(text, catalog=None, hall=None):
         return "call"
     request = re.fullmatch(
         call + r"(?:能不能|可以|请)?"
-        r"(?:送我|给我送|送|给我来|来)(?:[一1]?" + _GIFT_UNIT + r")?(礼物)?(.+?)[?]?", text)
+        r"(?:送我|给我送|送|给我来|来)(?:(" + _QTY_RE + r")(" + _GIFT_UNIT + r"))?(礼物)?(.+?)[?]?", text)
     if request:
-        name = request[2]
+        name = request[4]
         if name in GIFT_WORDS:
             return name
         if catalog is not None:
             for variant in (name, name.removesuffix("吗"), name.removesuffix("吧")):
                 if variant in catalog:
                     return "gift:" + variant
-            if request[1] and len(name) <= 24:
+            if request[3] and len(name) <= 24:
                 return "gift:" + name
 
 
 def describe(key, catalog):
     if isinstance(key, Gift):
+        if key.count > 1:
+            return f"{key.name} × {key.count} · 共 {key.total_price:,} 钻（单价 {key.price:,} 钻）"
         return f"{key.name} × 1 · {key.price} 钻"
+    if isinstance(key, str) and key.startswith("multi:"):
+        return f"{key.removeprefix('multi:')}（超过单次上限 {MAX_MULTI_QTY} 件，仅提醒，不赠送）"
     name = GIFTS.get(key, key.removeprefix("gift:"))
     options = gift_options(catalog, name)
     if normalize(name) == PINNED_HEART.name and not options:
@@ -378,7 +500,7 @@ async def owner_approval(inbox, message_id, room, gift, available):
             window.protocol("WM_DELETE_WINDOW", lambda: choose(False))
             window.bind("<Escape>", lambda _: choose(False))
             ttk.Label(window, padding=18, text=(
-                f"直播间 {room}\n{gift.name} × 1，实际扣除 {gift.price:,} 钻\n"
+                f"直播间 {room}\n{gift.name} × {gift.count}，实际扣除 {gift.total_price:,} 钻\n"
                 f"查询时余额 {available:,} 钻\n60 秒内可在此处或 Telegram 确认。")).pack()
             ttk.Button(window, text="取消", command=lambda: choose(False)).pack(side="left", padx=15, pady=12)
             ttk.Button(window, text="同意赠送", command=lambda: choose(True)).pack(side="right", padx=15, pady=12)
@@ -422,7 +544,7 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None, sende
         body += f"\n触发账号：{sender_label}"
     hall = getattr(chat, "gift_exhibition", {})
     entries = [(g, progress) for g, progress in hall.items() if
-               (g == key if isinstance(key, Gift) else normalize(g.name) == normalize(key.removeprefix("gift:")))]
+               (g == key.unit() if isinstance(key, Gift) else normalize(g.name) == normalize(key.removeprefix("gift:")))]
     for gift, (lit, count, goal) in entries:
         state = {True: "已点亮", False: "未点亮", None: "状态不明"}[lit]
         progress = f" {count}/{goal}" if type(count) is int and type(goal) is int else ""
@@ -457,7 +579,7 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None, sende
                 stop = "仅提醒，未送礼、未扣钻。"
                 if available is not None:
                     if isinstance(key, Gift):
-                        price = key.price if key.price > 0 else None
+                        price = key.total_price if key.total_price > 0 else None
                     else:
                         name = GIFTS.get(key, key.removeprefix("gift:"))
                         prices = {g.price for g in gift_options(catalog, name) if g.price > 0}
@@ -466,8 +588,8 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None, sende
                         stop = f"钻石不足，还缺 {price - available:,} 钻。{stop}"
             elif available is None:
                 stop = "余额无法确认，未赠送。"
-            elif available < key.price:
-                stop = f"钻石不足，还缺 {key.price - available:,} 钻，未赠送。"
+            elif available < key.total_price:
+                stop = f"钻石不足，还缺 {key.total_price - available:,} 钻，未赠送。"
             elif not budget(room, key):
                 stop = "超出每日预算或仍在冷却，未赠送。"
             if stop:
@@ -476,13 +598,13 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None, sende
                 return
 
             body += f"\n请求时今日剩余预算：{budget(room, key, remaining=True)} 钻"
-            needs_voice = isinstance(key, SUGGESTED_TYPES) or (isinstance(key, IndirectGift) and key.price > AUTO_MAX)
+            needs_voice = isinstance(key, SUGGESTED_TYPES) or (isinstance(key, IndirectGift) and key.total_price > AUTO_MAX)
             if isinstance(key, IndirectGift):
                 body += "\n委婉索礼，需主播确认。" if needs_voice else "\n委婉索礼，3000 钻内免确认。"
             elif isinstance(key, SUGGESTED_TYPES):
                 body += "\n展馆相近名称候选，需主播确认。"
             approval_text = "60 秒内本机点同意，或群创建者直接回复本条「同意」。回复「拒绝」可取消。"
-            notice = approval_text if key.price > AUTO_MAX else "小额免确认，正在核对礼物。"
+            notice = approval_text if key.total_price > AUTO_MAX else "小额免确认，正在核对礼物。"
             if needs_voice:
                 notice = "等待主播语音确认，30 秒超时取消。"
             msg = await api("sendMessage", chat_id=group, text=body+"\n"+notice)
@@ -494,9 +616,18 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None, sende
             deadline = 0
             channel = "小额免确认"
             if needs_voice:
-                question = (f"是不是展馆里的「{key.name}」？是的话说“确定送吧”"
-                            if isinstance(key, SUGGESTED_TYPES)
-                            else f"送1个{key.name}，{key.price}钻，确定请说“确定送吧”")
+                if isinstance(key, SUGGESTED_TYPES):
+                    question = (
+                        f"是不是展馆里的「{key.name}」×{key.count}（共{key.total_price}钻）？是的话说“确定送吧”"
+                        if key.count > 1
+                        else f"是不是展馆里的「{key.name}」？是的话说“确定送吧”"
+                    )
+                else:
+                    question = (
+                        f"送{key.count}个{key.name}，共{key.total_price}钻，确定请说“确定送吧”"
+                        if key.count > 1
+                        else f"送1个{key.name}，{key.price}钻，确定请说“确定送吧”"
+                    )
                 if not wait_voice or not await chat.send_message(question):
                     await status("确认弹幕未提交，未赠送。")
                     return
@@ -507,7 +638,7 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None, sende
                     await status("房间或礼物发生变化，未赠送。")
                     return
                 channel = "主播已确认"
-            if key.price > AUTO_MAX:
+            if key.total_price > AUTO_MAX:
                 if needs_voice:
                     await status("主播已确认，请回复下一条授权消息。")
                     msg = await api("sendMessage", chat_id=group, text=body+"\n主播已确认。"+approval_text)
@@ -518,14 +649,17 @@ async def notify(room, key, mode, *, live, chat, catalog, wait_voice=None, sende
                     await status("未获授权或已取消，未赠送。")
                     return
                 channel += f"，{via}已同意"
-                deadline = time.monotonic() + 22
+                deadline = time.monotonic() + (22 + 6 * (key.count - 1))
             async with chat.ui_lock:
                 result = await attempt(chat, room, key, approved_until=deadline)
             print("礼物处理", result, flush=True)
             await status(channel + "\n" + result + f"\n今日剩余预算：{budget(room, key, remaining=True)} 钻")
-            if permitted(chat, room, key):
+            if permitted(chat, room, key, check_hall=False):
                 if result == "平台返回成功":
-                    await chat.send_message(f"{key.name}送到啦～")
+                    msg_text = f"{key.name}×{key.count}送到啦～" if key.count > 1 else f"{key.name}送到啦～"
+                    await chat.send_message(msg_text)
+                elif result.startswith("部分送出"):
+                    await chat.send_message("部分送出，其余未确认先不重复送啦")
                 else:
                     await chat.send_message("这次没确认送出，先不重复送啦")
     except Exception as exc:

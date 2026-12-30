@@ -11,7 +11,10 @@ from typing import NamedTuple
 from dotenv import dotenv_values
 
 import gift_alert
-from gift_alert import Gift, HallGift, SUGGESTED_TYPES, gift_options, hall_match, normalize
+from gift_alert import (
+    Gift, HallGift, MAX_MULTI_QTY, SUGGESTED_TYPES,
+    _QTY_RE, gift_options, hall_match, normalize, parse_qty,
+)
 import verification
 
 ENV_FILE = Path(__file__).resolve().parent / ".env"
@@ -25,15 +28,13 @@ SUPER_ACTIVATE_RE = re.compile(r"^May\s+the\s+winds\s+guide\s+your\s+path$", re.
 SUPER_ACTIVATION_REPLY = "Lok'tar ogar! Lock disengaged. Super mode activated."
 
 _CANCEL_RE = re.compile(r"不行|别送|不要送|不用送|算了|取消")
-_MULTI_RE = re.compile(
-    r"(?:[二两三四五六七八九十百千万]|[2-9]|[1-9]\d+)\s*(?:个|件|颗|朵|根|瓶|杯|只|张|份|次|发)|[x×*]\s*(?:[2-9]|[1-9]\d+)",
-    re.I,
-)
 _UNIT_CLASS = r"[个件颗朵根瓶杯只张份]"
+_TRAILING_QTY_RE = re.compile(r"^(.*?)\s*[x×*]\s*(\d+)\s*$", re.I)
+_LEADING_QTY_RE = re.compile(r"^(" + _QTY_RE + r")\s*(" + _UNIT_CLASS + r")\s*(?:礼物)?\s*(.+)$")
 _UNIT_PREFIX_RE = re.compile(r"^(?:[一1]?\s*" + _UNIT_CLASS + r")?\s*(?:礼物)?\s*")
 _EXHIBITION_RE = re.compile(
     r"(?:请)?(?:送礼|送我|给我送|送|帮我点亮|给我点亮|点亮)?\s*"
-    r"(?:[一1]?\s*" + _UNIT_CLASS + r")?\s*(?:礼物)?展馆(?:里面|里)?(?:的|还差|差|缺|还缺)?\s*"
+    r"(?:(" + _QTY_RE + r")\s*" + _UNIT_CLASS + r")?\s*(?:礼物)?展馆(?:里面|里)?(?:的|还差|差|缺|还缺)?\s*"
     r"(.+)"
 )
 _VERB_RE = re.compile(
@@ -344,22 +345,46 @@ def _exact_gift(raw_name: str, catalog: dict):
     return None
 
 
+def _split_trailing_qty(text: str) -> tuple[str, int | None]:
+    m = _TRAILING_QTY_RE.fullmatch((text or "").strip())
+    if not m:
+        return (text or "").strip(), 1
+    body = m.group(1).strip()
+    qty = int(m.group(2))
+    if qty <= 0:
+        return body, None
+    return body, qty
+
+
 def _parse_gift_body(remainder: str, catalog: dict, hall: dict, *, allow_bare: bool):
     if not remainder:
         return None
     if _CANCEL_RE.search(remainder):
         return None
-    if _MULTI_RE.search(remainder):
-        return "multi:" + remainder[:24]
 
     exh = _EXHIBITION_RE.fullmatch(remainder)
     if exh:
-        raw_name = exh.group(1).strip()
-        stripped = _UNIT_PREFIX_RE.sub("", raw_name).strip()
+        pre_qty_str = exh.group(1) or ""
+        raw_tail, trail_qty = _split_trailing_qty(exh.group(2).strip())
+        if trail_qty is None:
+            return "multi:" + remainder[:24]
+        lead = _LEADING_QTY_RE.fullmatch(raw_tail)
+        if lead and trail_qty == 1:
+            qty = parse_qty(lead.group(1))
+            if qty is None or qty > MAX_MULTI_QTY:
+                return "multi:" + remainder[:24]
+            raw_name = raw_tail
+            stripped = lead.group(3).strip()
+        else:
+            qty = trail_qty if trail_qty != 1 else (parse_qty(pre_qty_str) if pre_qty_str else 1)
+            if qty is None or qty > MAX_MULTI_QTY:
+                return "multi:" + remainder[:24]
+            raw_name = raw_tail
+            stripped = _UNIT_PREFIX_RE.sub("", raw_tail).strip()
         for cand in dict.fromkeys(c for c in (normalize(raw_name), normalize(stripped)) if c):
             res = hall_match(cand, catalog or {}, hall or {}, unlit_only=True)
             if isinstance(res, HallGift) and not isinstance(res, SUGGESTED_TYPES):
-                return res
+                return res.with_count(qty)
         name = normalize(stripped or raw_name)
         if not name:
             return None
@@ -367,26 +392,73 @@ def _parse_gift_body(remainder: str, catalog: dict, hall: dict, *, allow_bare: b
 
     verb = _VERB_RE.fullmatch(remainder)
     if verb:
-        raw_name = verb.group(1).strip()
-        if not raw_name:
+        raw_tail = verb.group(1).strip()
+        if not raw_tail:
             return None
-        exact = _exact_gift(raw_name, catalog)
+        body_tail, trail_qty = _split_trailing_qty(raw_tail)
+        if trail_qty is None or trail_qty > MAX_MULTI_QTY:
+            return "multi:" + remainder[:24]
+        if trail_qty > 1:
+            exact = _exact_gift(body_tail, catalog)
+            if isinstance(exact, Gift):
+                return exact.with_count(trail_qty)
+            stripped = body_tail.removeprefix("礼物").strip()
+            if stripped and stripped != body_tail:
+                exact = _exact_gift(stripped, catalog)
+                if isinstance(exact, Gift):
+                    return exact.with_count(trail_qty)
+            return "gift:" + (normalize(stripped or body_tail) or body_tail[:24])
+
+        lead = _LEADING_QTY_RE.fullmatch(body_tail)
+        if lead:
+            qty = parse_qty(lead.group(1))
+            if qty is None or qty > MAX_MULTI_QTY:
+                return "multi:" + remainder[:24]
+            if qty == 1:
+                exact = _exact_gift(body_tail, catalog)
+                if exact is not None:
+                    return exact
+            inner = lead.group(3).strip()
+            exact = _exact_gift(inner, catalog)
+            if exact is not None:
+                return exact.with_count(qty) if isinstance(exact, Gift) else exact
+            stripped = inner.removeprefix("礼物").strip()
+            if stripped and stripped != inner:
+                exact = _exact_gift(stripped, catalog)
+                if exact is not None:
+                    return exact.with_count(qty) if isinstance(exact, Gift) else exact
+            fallback = stripped or inner
+            return "gift:" + (normalize(fallback) or fallback[:24])
+
+        exact = _exact_gift(body_tail, catalog)
         if exact is not None:
             return exact
-        stripped = _UNIT_PREFIX_RE.sub("", raw_name).strip()
-        if stripped and stripped != raw_name:
+        stripped = _UNIT_PREFIX_RE.sub("", body_tail).strip()
+        if stripped and stripped != body_tail:
             exact = _exact_gift(stripped, catalog)
             if exact is not None:
                 return exact
-        fallback = stripped or raw_name
+        fallback = stripped or body_tail
         return "gift:" + (normalize(fallback) or fallback[:24])
 
     if allow_bare:
         bare = re.sub(r"[?？!！。~～]+$", "", remainder).strip()
         if bare:
-            exact = _exact_gift(bare, catalog)
+            body_bare, trail_qty = _split_trailing_qty(bare)
+            if trail_qty is None or trail_qty > MAX_MULTI_QTY:
+                return "multi:" + remainder[:24]
+            exact = _exact_gift(body_bare, catalog)
             if exact is not None:
-                return exact
+                return exact.with_count(trail_qty) if isinstance(exact, Gift) else exact
+            if trail_qty == 1:
+                lead = _LEADING_QTY_RE.fullmatch(body_bare)
+                if lead and lead.group(1):
+                    qty = parse_qty(lead.group(1))
+                    if qty is None or qty > MAX_MULTI_QTY:
+                        return "multi:" + remainder[:24]
+                    exact = _exact_gift(lead.group(3).strip(), catalog)
+                    if exact is not None:
+                        return exact.with_count(qty) if isinstance(exact, Gift) else exact
     return None
 
 
@@ -711,8 +783,8 @@ class ChatGiftBridge:
         sender_label = sender
         notify_key = key
         if isinstance(key, str) and key.startswith("multi:"):
-            notify_key = "gift:" + key.removeprefix("multi:")
-            sender_label = f"{sender}（暂仅支持单次送 1 件）"
+            notify_key = key
+            sender_label = f"{sender}（单次最多支持 {MAX_MULTI_QTY} 件）"
         await gift_alert.notify(
             self.room,
             notify_key,

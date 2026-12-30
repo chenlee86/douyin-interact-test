@@ -164,12 +164,24 @@ class TestChatGifts(unittest.TestCase):
         self.assertIsNone(parse_chat_gift("@机器人 你好", self.catalog, self.hall))
 
         multi = parse_chat_gift("@机器人 送十个小心心", self.catalog, self.hall)
-        self.assertIsInstance(multi, str)
-        self.assertTrue(multi.startswith("multi:"))
+        self.assertEqual(multi, PINNED_HEART.with_count(10))
 
         multi_num = parse_chat_gift("@机器人 送2个小心心", self.catalog, self.hall)
-        self.assertIsInstance(multi_num, str)
-        self.assertTrue(multi_num.startswith("multi:"))
+        self.assertEqual(multi_num, PINNED_HEART.with_count(2))
+
+        for cmd in ("@机器人 送11个小心心", "@机器人 送二十个小心心", "@机器人 送小心心×12"):
+            over = parse_chat_gift(cmd, self.catalog, self.hall)
+            self.assertIsInstance(over, str, cmd)
+            self.assertTrue(over.startswith("multi:"), cmd)
+
+        self.assertEqual(
+            parse_chat_gift("@机器人 小心心×5", self.catalog, self.hall),
+            PINNED_HEART.with_count(5),
+        )
+        self.assertEqual(
+            parse_chat_gift("@机器人 送棒棒糖 x 3", self.catalog, self.hall),
+            Gift("棒棒糖", 1001, 9, 3),
+        )
 
         hall_unlit = parse_chat_gift("@机器人 展馆 暮光恋人", self.catalog, self.hall)
         self.assertIsInstance(hall_unlit, HallGift)
@@ -207,7 +219,9 @@ class TestChatGifts(unittest.TestCase):
 
         self.assertEqual(parse_chat_gift("@机器人 送一杯奶茶", self.catalog, self.hall), Gift("一杯奶茶", 5001, 19))
 
-        for cmd in ("@机器人 送2颗小心心", "@机器人 送两瓶大啤酒"):
+        self.assertEqual(parse_chat_gift("@机器人 送2颗小心心", self.catalog, self.hall), PINNED_HEART.with_count(2))
+        self.assertEqual(parse_chat_gift("@机器人 送两瓶大啤酒", self.catalog, self.hall), "gift:大啤酒")
+        for cmd in ("@机器人 送15颗小心心", "@机器人 送一百瓶大啤酒"):
             res = parse_chat_gift(cmd, self.catalog, self.hall)
             self.assertIsInstance(res, str, cmd)
             self.assertTrue(res.startswith("multi:"), cmd)
@@ -218,7 +232,28 @@ class TestChatGifts(unittest.TestCase):
         self.assertEqual(chat_gifts.gift_alert.match("SPICA送个小心心", self.catalog, self.hall), PINNED_HEART)
         self.assertEqual(chat_gifts.gift_alert.match("嗨SPICA送我颗小心心", self.catalog, self.hall), PINNED_HEART)
         self.assertEqual(chat_gifts.gift_alert.match("SPICA送一颗小心心", self.catalog, self.hall), PINNED_HEART)
+        self.assertEqual(chat_gifts.gift_alert.match("SPICA送我一杯奶茶", self.catalog, self.hall), Gift("一杯奶茶", 5001, 19, 1))
         self.assertIsNone(chat_gifts.gift_alert.match("SPICA送你回家", self.catalog, self.hall))
+
+        # Voice multi-quantity & "礼物花头" -> "礼花筒" fuzzy match
+        firework = Gift("礼花筒", 6001, 199)
+        cat_fw = {**self.catalog, "礼花筒": {firework}}
+        hall_fw = {**self.hall, HallGift("礼花筒", 6001, 199): (False, 0, 5)}
+
+        fuzzy_fw = chat_gifts.gift_alert.match("Hi SPICA, 送五个礼物花头。", cat_fw, hall_fw)
+        self.assertIsInstance(fuzzy_fw, chat_gifts.gift_alert.SuggestedGift)
+        self.assertEqual(fuzzy_fw.name, "礼花筒")
+        self.assertEqual(fuzzy_fw.count, 5)
+        self.assertEqual(fuzzy_fw.total_price, 995)
+
+        exact_fw = chat_gifts.gift_alert.match("Hi SPICA, 送五个礼花筒。", cat_fw, hall_fw)
+        self.assertEqual(exact_fw, Gift("礼花筒", 6001, 199, 5))
+
+        over_voice = chat_gifts.gift_alert.match("Hi SPICA, 送十五个小心心", cat_fw, hall_fw)
+        self.assertIsInstance(over_voice, str)
+        self.assertTrue(over_voice.startswith("multi:"))
+
+        self.assertTrue(chat_gifts.gift_alert.gift_stem("HI SPICA 送五个"))
 
     def test_bridge_grace_period_dedup_and_log(self):
         class DummyPage:

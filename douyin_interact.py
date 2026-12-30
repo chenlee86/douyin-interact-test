@@ -536,6 +536,7 @@ async def run_both(targets=ROOMS):
                     if not chat.audio_url:
                         await asyncio.sleep(3)
                     chat.inbox = TelegramInbox(room_id, chat) if chat.send_confirmed else None
+                    chat.reply_muted = False
                     gift_recorder = GiftStatsRecorder(room_id, chat)
                     chat.gift_listener = gift_recorder.on_event
                     chat_bridge = ChatGiftBridge(room_id, chat, llm_engine=engines.get(room_id)) if (chat.send_confirmed and room_id in AUTO_REPLY_ROOMS) else None
@@ -565,6 +566,7 @@ async def run_both(targets=ROOMS):
                             await task
                     finally:
                         chat.send_confirmed = False
+                        chat.reply_muted = False
                         chat.chat_listener = None
                         chat.gift_listener = None
                         if gift_recorder.session_count > 0:
@@ -664,6 +666,11 @@ async def _run_once(room_id: str, chat, llm_engine=None):
                     and not await verification.required(chat.page))
             await voice_notify.forward(room_id, txt, live=live)
             return
+        if getattr(chat, "reply_muted", False):
+            clear_followup()
+            if kind == "exact":
+                print(f"[{room_id}] 当前已闭嘴，跳过语音回复", flush=True)
+            return
         heard_at = time.strftime("%H:%M:%S")
         # ── LLM 决策 / 关键词兜底 ──
         reply = None
@@ -717,6 +724,10 @@ async def _run_once(room_id: str, chat, llm_engine=None):
         # ── 发送弹幕 ──
         status = "未回复"
         if reply:
+            if getattr(chat, "reply_muted", False):
+                clear_followup()
+                print(f"[{room_id}] 当前已闭嘴，丢弃待发回复")
+                return
             if not chat or not getattr(chat,"send_confirmed",False) or room_id not in AUTO_REPLY_ROOMS or source != "LLM" or os.getenv("DRY_RUN","true").lower() != "false":
                 clear_followup()
                 print(f"[{room_id}][仅预览] {reply}")

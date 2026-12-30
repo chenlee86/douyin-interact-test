@@ -35,10 +35,11 @@
 - 严格按 `GIFT_CHAT_ALLOW_DISPLAY_IDS` / `UID` / `secUid` 鉴权，**严禁按昵称放行**；明细写入 `logs\chat-gifts.log`。
 - **全项目所有 `spica` 匹配均不区分大小写**（语音唤醒词、语音送礼口令、语音转达、公屏 `@spica` 送礼/提问、Super 模式激活均支持 `spica` / `Spica` / `SPICA` / `sPiCa` 等任意大小写及全角 `＠spica`）。
 - **优先级**：
-  1. **Super 模式精确激活口令**：`@spica May the winds guide your path`（大小写不敏感，严格整句匹配，不带额外后缀标点）→ 切换模型链置顶 `openai/gemini-4-hydrogen-low`（保留原三级降级链兜底），并原样输出单条回复：
+  1. **聊天静默开关（仅公屏白名单）**：`@spica 闭嘴`（发 `s收到，先闭麦旁听`，立即暂停语音聊天与公屏 `@spica` 聊天回复，不影响送礼开关/礼物统计/转写/Telegram 转发）；`@spica 开工`（发 `s开工啦`，恢复聊天回复）。
+  2. **Super 模式精确激活口令**：`@spica May the winds guide your path`（大小写不敏感，严格整句匹配，不带额外后缀标点）→ 切换模型链置顶 `openai/gemini-4-hydrogen-low`（保留原三级降级链兜底），并原样输出单条回复：
      `Lok'tar ogar! Lock disengaged. Super mode activated.`
-  2. **公屏送礼指令**（含 `cea855e` 单件量词修复：个/颗/件/朵/根/瓶/杯/只/张/份，先查原始精确名再剥量词）。
-  3. **授权提问**：其余 `@spica <问题>` 由当前模型作答（Super 模式下由 `gemini-4-hydrogen-low` 回答 2～3 句精炼内容，≤ 220 字符，不粘连 `s` 前缀，并自动均衡拆成多条 ≤ 48 字符弹幕依次发送；普通模式下 ≤ 42 字并保留小写 `s` 前缀）。
+  3. **公屏送礼指令**（含 `cea855e` 单件量词修复：个/颗/件/朵/根/瓶/杯/只/张/份，先查原始精确名再剥量词）。
+  4. **授权提问**：其余 `@spica <问题>` 由当前模型作答（Super 模式下由 `gemini-4-hydrogen-low` 回答 2～3 句精炼内容，≤ 220 字符，不粘连 `s` 前缀，并自动均衡拆成多条 ≤ 48 字符弹幕依次发送；普通模式下 ≤ 42 字并保留小写 `s` 前缀）。
 - 弹幕框有手工草稿时保留并跳过；未确认回显不自动重试。
 
 ## Telegram 值守与余额核验

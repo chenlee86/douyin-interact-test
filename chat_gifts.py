@@ -26,6 +26,10 @@ DEFAULT_MENTIONS = (
 )
 SUPER_ACTIVATE_RE = re.compile(r"^May\s+the\s+winds\s+guide\s+your\s+path$", re.I)
 SUPER_ACTIVATION_REPLY = "Lok'tar ogar! Lock disengaged. Super mode activated."
+MUTE_CMD_RE = re.compile(r"^闭嘴[!！。.~～]*$")
+RESUME_CMD_RE = re.compile(r"^开工[!！。.~～]*$")
+MUTE_REPLY = "s收到，先闭麦旁听"
+RESUME_REPLY = "s开工啦"
 
 _CANCEL_RE = re.compile(r"不行|别送|不要送|不用送|算了|取消")
 _UNIT_CLASS = r"[个件颗朵根瓶杯只张份]"
@@ -498,6 +502,14 @@ def is_super_activate(body: str) -> bool:
     return bool(SUPER_ACTIVATE_RE.fullmatch((body or "").strip()))
 
 
+def is_mute_command(body: str) -> bool:
+    return bool(MUTE_CMD_RE.fullmatch((body or "").strip()))
+
+
+def is_resume_command(body: str) -> bool:
+    return bool(RESUME_CMD_RE.fullmatch((body or "").strip()))
+
+
 def split_chat_lines(text: str, limit: int = 48, max_lines: int = 5) -> list[str]:
     """Split a longer answer into balanced Douyin-safe chunks (<= limit chars each)."""
     text = re.sub(r"\s+", " ", (text or "").strip())
@@ -636,6 +648,20 @@ class ChatGiftBridge:
         nick = getattr(self.chat, "self_nickname", "")
         log_chat_gift(self.room, f"收到白名单消息 {sender}: {event.content[:60]}")
         spica_body = extract_spica_mention(event.content)
+        if spica_body and is_mute_command(spica_body):
+            log_chat_gift(self.room, f"收到公屏闭嘴指令 {sender}")
+            self.chat.reply_muted = True
+            task = self.loop.create_task(self._handle_mute_toggle(True, sender))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            return
+        if spica_body and is_resume_command(spica_body):
+            log_chat_gift(self.room, f"收到公屏开工指令 {sender}")
+            self.chat.reply_muted = False
+            task = self.loop.create_task(self._handle_mute_toggle(False, sender))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            return
         if spica_body and is_super_activate(spica_body):
             log_chat_gift(self.room, f"收到 Super 模式激活指令 {sender}")
             task = self.loop.create_task(self._handle_super_activate(sender))
@@ -654,12 +680,17 @@ class ChatGiftBridge:
             task = self.loop.create_task(self._dispatch(key, sender))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
-            if os.getenv("AUTO_VOICE_GIFTS", "false").lower() != "true" and self.llm_engine is not None:
+            if (os.getenv("AUTO_VOICE_GIFTS", "false").lower() != "true"
+                    and self.llm_engine is not None
+                    and not getattr(self.chat, "reply_muted", False)):
                 reply_task = self.loop.create_task(self._handle_question(spica_body or event.content, sender))
                 self.tasks.add(reply_task)
                 reply_task.add_done_callback(self.tasks.discard)
             return
         if spica_body and self.llm_engine is not None:
+            if getattr(self.chat, "reply_muted", False):
+                log_chat_gift(self.room, f"当前已闭嘴，忽略公屏 @SPICA 提问 {sender}")
+                return
             log_chat_gift(self.room, f"收到公屏 @SPICA 提问 {sender}")
             task = self.loop.create_task(self._handle_question(spica_body, sender))
             self.tasks.add(task)
@@ -735,6 +766,19 @@ class ChatGiftBridge:
             and chat.page.url.split("?")[0].rstrip("/") == url
             and not await verification.required(chat.page)
         )
+
+    async def _handle_mute_toggle(self, muted: bool, sender: str):
+        async with self._qa_lock:
+            reply = MUTE_REPLY if muted else RESUME_REPLY
+            action = "闭嘴" if muted else "开工"
+            if await self._is_live_ready():
+                submitted = await self.chat.send_message(reply)
+                log_chat_gift(
+                    self.room,
+                    f"公屏 @SPICA {action}确认（{sender}）：{reply} -> {'已按回车' if submitted else '未提交'}",
+                )
+            else:
+                log_chat_gift(self.room, f"[仅预览] 公屏 @SPICA {action}确认（{sender}）：{reply}")
 
     async def _handle_super_activate(self, sender: str):
         async with self._qa_lock:

@@ -301,6 +301,80 @@ class TestChatGifts(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_mute_and_resume_commands(self):
+        self.assertTrue(chat_gifts.is_mute_command("闭嘴"))
+        self.assertTrue(chat_gifts.is_mute_command("闭嘴！"))
+        self.assertTrue(chat_gifts.is_resume_command("开工"))
+        self.assertTrue(chat_gifts.is_resume_command("开工。"))
+        self.assertFalse(chat_gifts.is_mute_command("你别闭嘴"))
+        self.assertFalse(chat_gifts.is_resume_command("准备开工啦"))
+
+        class DummyPage:
+            url = "https://live.douyin.com/41936537131"
+
+        class DummyChat:
+            page = DummyPage()
+            send_confirmed = True
+            reply_muted = False
+            self_nickname = ""
+            gift_catalog = self.catalog
+            gift_exhibition = self.hall
+
+            def __init__(self):
+                self.sent = []
+
+            async def send_message(self, text):
+                self.sent.append(text)
+                return True
+
+        async def scenario():
+            chat = DummyChat()
+            fake_llm = type("L", (), {"ask_chat": AsyncMock(return_value="s 好的，测试回答")})()
+            with tempfile.TemporaryDirectory() as td:
+                tmp_log = Path(td) / "chat-gifts.log"
+                with patch.object(chat_gifts, "LOG_FILE", tmp_log), \
+                     patch.dict(os.environ, {
+                         "GIFT_CHAT_ALLOW_DISPLAY_IDS": "chenli3002",
+                         "AUTO_VOICE_GIFTS": "false",
+                         "DRY_RUN": "false",
+                     }), \
+                     patch.object(chat_gifts.gift_alert, "notify", new_callable=AsyncMock) as mock_notify, \
+                     patch.object(chat_gifts.verification, "required", new_callable=AsyncMock, return_value=False):
+                    bridge = ChatGiftBridge("41936537131", chat, llm_engine=fake_llm)
+                    bridge.ready_at = 0
+
+                    # Unauthorized user cannot mute
+                    bridge.on_event(ChatEvent("u1", "1", "2", "stranger", "", "chenli3002", "@spica 闭嘴"))
+                    await asyncio.sleep(0.02)
+                    self.assertFalse(chat.reply_muted)
+                    self.assertEqual(chat.sent, [])
+
+                    # Authorized @Spica 闭嘴 mutes Q&A & locked-gift polite decline, but still dispatches gift alert
+                    bridge.on_event(ChatEvent("m1", "1", "2", "chenli3002", "", "小号", "@Spica 闭嘴"))
+                    await asyncio.sleep(0.02)
+                    self.assertTrue(chat.reply_muted)
+                    self.assertEqual(chat.sent, [chat_gifts.MUTE_REPLY])
+
+                    bridge.on_event(ChatEvent("m2", "1", "2", "chenli3002", "", "小号", "@spica 你好吗"))
+                    bridge.on_event(ChatEvent("m3", "1", "2", "chenli3002", "", "小号", "@spica 送棒棒糖"))
+                    await asyncio.sleep(0.05)
+                    self.assertEqual(fake_llm.ask_chat.call_count, 0)
+                    self.assertEqual(mock_notify.call_count, 1)
+
+                    # Authorized @SPICA 开工 resumes Q&A
+                    bridge.on_event(ChatEvent("m4", "1", "2", "chenli3002", "", "小号", "@SPICA 开工"))
+                    await asyncio.sleep(0.02)
+                    self.assertFalse(chat.reply_muted)
+                    self.assertEqual(chat.sent, [chat_gifts.MUTE_REPLY, chat_gifts.RESUME_REPLY])
+
+                    bridge.on_event(ChatEvent("m5", "1", "2", "chenli3002", "", "小号", "@spica 你好吗"))
+                    await asyncio.sleep(0.05)
+                    self.assertEqual(fake_llm.ask_chat.call_count, 1)
+                    self.assertIn("s 好的，测试回答", chat.sent)
+                    await bridge.close()
+
+        asyncio.run(scenario())
+
 
 if __name__ == "__main__":
     unittest.main()
